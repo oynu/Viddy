@@ -40,19 +40,37 @@ async function publishYouTube(
 ): Promise<{ url: string; message: string }> {
   if (!cred.accessToken) throw new Error('YouTube access token missing. Sign in with Google again.');
 
-  const titleBase = video.title.includes('#Shorts')
-    ? video.title
-    : `${video.title} #Shorts`;
-  const title = titleBase.slice(0, 100);
-  const tags = (video.youtube_tags || 'shorts,viral,trending')
-    .split(',')
+  // YouTube only classifies a video as a Short when it is vertical or square
+  // AND at most 3 minutes long. The API has no "force Short" flag, so refuse to
+  // upload anything that would end up as a regular video.
+  const w = Number(video.width || 0);
+  const h = Number(video.height || 0);
+  if (w > 0 && h > 0 && w > h) {
+    throw new Error(
+      `This video is horizontal (${w}x${h}), so YouTube would post it as a normal video, not a Short. Use "Fix for Shorts (9:16)" on the video card, then post again.`
+    );
+  }
+  if (Number(video.duration || 0) > 180) {
+    throw new Error(
+      `This video is ${Math.round(video.duration)}s long. YouTube Shorts must be 3 minutes (180s) or shorter.`
+    );
+  }
+
+  // Keep #Shorts inside the 100-char title limit (never let it get cut off).
+  const cleanTitle = video.title.replace(/#shorts/gi, '').trim();
+  const title = `${cleanTitle.slice(0, 90).trim()} #Shorts`;
+  const tags = Array.from(
+    new Set(['shorts', ...(video.youtube_tags || 'viral,trending').split(',')])
+  )
     .map(t => t.trim())
     .filter(Boolean)
     .slice(0, 15);
+  // #Shorts goes FIRST in the description so it can never be truncated.
   const description = [
-    video.title,
+    '#Shorts',
+    cleanTitle,
     video.script && video.script !== video.title ? video.script : '',
-    `#Shorts ${video.tiktok_hashtags || ''}`
+    video.tiktok_hashtags || ''
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -132,63 +150,102 @@ async function publishTikTok(
   const totalChunkCount = Math.max(1, Math.floor(totalSize / chunkSize));
 
   const caption = buildCaption(video, 2200);
+  const authHeaders = {
+    Authorization: `Bearer ${cred.accessToken}`,
+    'Content-Type': 'application/json; charset=UTF-8'
+  };
+  const sourceInfo = {
+    source: 'FILE_UPLOAD',
+    video_size: totalSize,
+    chunk_size: chunkSize,
+    total_chunk_count: totalChunkCount
+  };
+
+  // 1) Ask TikTok which privacy levels this creator account may use.
+  let privacyOptions: string[] = [];
+  try {
+    const ciRes = await fetch(
+      'https://open.tiktokapis.com/v2/post/publish/creator_info/query/',
+      { method: 'POST', headers: authHeaders }
+    );
+    const ci = (await ciRes.json()) as any;
+    privacyOptions = ci?.data?.privacy_level_options || [];
+    const maxSecs = Number(ci?.data?.max_video_post_duration_sec || 0);
+    if (maxSecs && Number(video.duration || 0) > maxSecs) {
+      throw new Error(
+        `This video is ${Math.round(video.duration)}s but your TikTok account allows at most ${maxSecs}s per post.`
+      );
+    }
+  } catch (e: any) {
+    if (String(e?.message || '').startsWith('This video is')) throw e;
+  }
+
+  // 2) Direct Post: try PUBLIC first, then fall back to the most open allowed level.
+  //    Apps that TikTok has not audited yet can only post privately (SELF_ONLY).
+  const wanted = ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'];
+  const tryLevels = (
+    privacyOptions.length ? wanted.filter(l => privacyOptions.includes(l)) : wanted
+  ).slice(0, 4);
+  if (!tryLevels.includes('SELF_ONLY')) tryLevels.push('SELF_ONLY');
 
   let mode: 'direct' | 'inbox' = 'direct';
-  let initRes = await fetch(
-    'https://open.tiktokapis.com/v2/post/publish/video/init/',
-    {
+  let usedPrivacy = '';
+  let initData: any = null;
+  let initOk = false;
+
+  for (const level of tryLevels) {
+    const res = await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${cred.accessToken}`,
-        'Content-Type': 'application/json; charset=UTF-8'
-      },
+      headers: authHeaders,
       body: JSON.stringify({
         post_info: {
           title: caption,
-          privacy_level: 'SELF_ONLY', // Safe default for unaudited apps; user can switch or audited apps post public
+          privacy_level: level,
           disable_duet: false,
           disable_comment: false,
           disable_stitch: false
         },
-        source_info: {
-          source: 'FILE_UPLOAD',
-          video_size: totalSize,
-          chunk_size: chunkSize,
-          total_chunk_count: totalChunkCount
-        }
+        source_info: sourceInfo
       })
+    });
+    initData = (await res.json()) as any;
+    if (res.ok && initData?.error?.code === 'ok' && initData?.data?.upload_url) {
+      initOk = true;
+      usedPrivacy = level;
+      break;
     }
-  );
-  let initData = (await initRes.json()) as any;
+    const code = initData?.error?.code;
+    // Only keep trying other privacy levels for privacy-related rejections
+    if (
+      code !== 'unaudited_client_can_only_post_to_private_accounts' &&
+      code !== 'privacy_level_option_mismatch'
+    ) {
+      break;
+    }
+  }
 
-  // Automatically fall back to Creator Inbox Draft if Direct Post isn't audited yet
-  if (!initRes.ok || initData?.error?.code !== 'ok') {
+  // 3) Last resort: upload to the creator's TikTok inbox/drafts.
+  if (!initOk) {
     mode = 'inbox';
-    initRes = await fetch(
+    const res = await fetch(
       'https://open.tiktokapis.com/v2/post/publish/inbox/video/init/',
       {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${cred.accessToken}`,
-          'Content-Type': 'application/json; charset=UTF-8'
-        },
-        body: JSON.stringify({
-          source_info: {
-            source: 'FILE_UPLOAD',
-            video_size: totalSize,
-            chunk_size: chunkSize,
-            total_chunk_count: totalChunkCount
-          }
-        })
+        headers: authHeaders,
+        body: JSON.stringify({ source_info: sourceInfo })
       }
     );
-    initData = (await initRes.json()) as any;
+    initData = (await res.json()) as any;
   }
 
+  const initRes = { ok: Boolean(initData?.data?.upload_url), status: 0 };
+
   const uploadUrl = initData?.data?.upload_url;
+  const publishId = initData?.data?.publish_id;
   if (!initRes.ok || !uploadUrl) {
+    const code = initData?.error?.code ? ` [${initData.error.code}]` : '';
     throw new Error(
-      initData?.error?.message || `TikTok upload init failed (${initRes.status})`
+      `TikTok rejected the upload${code}: ${initData?.error?.message || 'unknown error'}`
     );
   }
 
@@ -202,7 +259,7 @@ async function publishTikTok(
     const putRes = await fetch(uploadUrl, {
       method: 'PUT',
       headers: {
-        'Content-Type': 'video/mp4',
+        'Content-Type': video.content_type || 'video/mp4',
         'Content-Length': String(slice.byteLength),
         'Content-Range': `bytes ${start}-${endExclusive - 1}/${totalSize}`
       },
@@ -213,11 +270,40 @@ async function publishTikTok(
     }
   }
 
+  // Confirm TikTok actually accepted & processed the video (poll up to ~90s).
+  let finalStatus = '';
+  if (publishId) {
+    for (let attempt = 0; attempt < 18; attempt++) {
+      await sleep(5000);
+      const stRes = await fetch(
+        'https://open.tiktokapis.com/v2/post/publish/status/fetch/',
+        {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ publish_id: publishId })
+        }
+      );
+      const st = (await stRes.json()) as any;
+      finalStatus = st?.data?.status || '';
+      if (finalStatus === 'FAILED') {
+        throw new Error(`TikTok failed to process the video: ${st?.data?.fail_reason || 'unknown reason'}`);
+      }
+      if (finalStatus === 'PUBLISH_COMPLETE' || finalStatus === 'SEND_TO_USER_INBOX') break;
+    }
+  }
+
+  if (mode === 'inbox') {
+    return {
+      url: 'https://www.tiktok.com/tiktokstudio/content',
+      message:
+        'Uploaded to your TikTok drafts. Open the TikTok app and tap the notification to publish it.'
+    };
+  }
   return {
     url: 'https://www.tiktok.com/tiktokstudio/content',
     message:
-      mode === 'inbox'
-        ? 'Uploaded to TikTok Drafts / Creator Inbox (tap notification in TikTok app to publish)'
+      usedPrivacy === 'SELF_ONLY'
+        ? 'Posted to TikTok as PRIVATE (TikTok only allows private posts until the app passes their audit).'
         : 'Published to TikTok'
   };
 }

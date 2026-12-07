@@ -91,25 +91,156 @@ const PLATFORMS: PlatformMeta[] = [
 
 const CHUNK_SIZE_BYTES = 3 * 1024 * 1024;
 
-function extractVideoDuration(file: File): Promise<number> {
+interface VideoMeta {
+  duration: number;
+  width: number;
+  height: number;
+}
+
+function extractVideoMeta(file: File): Promise<VideoMeta> {
   return new Promise(resolve => {
+    const empty = { duration: 0, width: 0, height: 0 };
     try {
       const video = document.createElement('video');
       video.preload = 'metadata';
       const url = URL.createObjectURL(file);
       video.onloadedmetadata = () => {
+        const meta = {
+          duration: Number.isFinite(video.duration) ? video.duration : 0,
+          width: video.videoWidth || 0,
+          height: video.videoHeight || 0
+        };
         URL.revokeObjectURL(url);
-        resolve(Number.isFinite(video.duration) ? video.duration : 0);
+        resolve(meta);
       };
       video.onerror = () => {
         URL.revokeObjectURL(url);
-        resolve(0);
+        resolve(empty);
       };
       video.src = url;
     } catch {
-      resolve(0);
+      resolve(empty);
     }
   });
+}
+
+// Re-renders a horizontal video into a vertical 1080x1920 (9:16) video entirely
+// in the user's browser (blurred background + centered video). Real-time speed.
+async function convertToVertical(
+  file: File,
+  onProgress?: (fraction: number) => void
+): Promise<File> {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.src = url;
+  video.playsInline = true;
+  video.preload = 'auto';
+
+  await new Promise<void>((resolve, reject) => {
+    video.onloadedmetadata = () => resolve();
+    video.onerror = () => reject(new Error('Could not read this video file.'));
+  });
+
+  const W = 1080;
+  const H = 1920;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Your browser cannot convert videos.');
+
+  const stream = canvas.captureStream(30);
+  const AC = window.AudioContext || (window as any).webkitAudioContext;
+  const audioCtx = new AC();
+  const srcNode = audioCtx.createMediaElementSource(video);
+  const dest = audioCtx.createMediaStreamDestination();
+  srcNode.connect(dest); // not connected to speakers -> silent while converting
+  dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm'
+  ];
+  const mime = candidates.find(m => (window as any).MediaRecorder?.isTypeSupported?.(m));
+  if (!mime) throw new Error('Your browser cannot convert videos. Use Chrome, Edge or Brave.');
+
+  const recorder = new MediaRecorder(stream, {
+    mimeType: mime,
+    videoBitsPerSecond: 8_000_000
+  });
+  const parts: BlobPart[] = [];
+  recorder.ondataavailable = e => {
+    if (e.data && e.data.size > 0) parts.push(e.data);
+  };
+  const stopped = new Promise<void>(resolve => {
+    recorder.onstop = () => resolve();
+  });
+
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const coverScale = Math.max(W / vw, H / vh);
+  const containScale = Math.min(W / vw, H / vh);
+  let raf = 0;
+
+  const draw = () => {
+    ctx.filter = 'blur(40px) brightness(0.55)';
+    ctx.drawImage(
+      video,
+      (W - vw * coverScale) / 2,
+      (H - vh * coverScale) / 2,
+      vw * coverScale,
+      vh * coverScale
+    );
+    ctx.filter = 'none';
+    ctx.drawImage(
+      video,
+      (W - vw * containScale) / 2,
+      (H - vh * containScale) / 2,
+      vw * containScale,
+      vh * containScale
+    );
+    if (onProgress && video.duration) onProgress(video.currentTime / video.duration);
+    raf = requestAnimationFrame(draw);
+  };
+
+  await audioCtx.resume();
+  try {
+    await video.play();
+  } catch {
+    URL.revokeObjectURL(url);
+    throw new Error('Your browser blocked playback. Click the button again to convert.');
+  }
+  recorder.start(500);
+  draw();
+
+  await new Promise<void>(resolve => {
+    video.onended = () => resolve();
+  });
+  cancelAnimationFrame(raf);
+  recorder.stop();
+  await stopped;
+  audioCtx.close();
+  URL.revokeObjectURL(url);
+
+  const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
+  const base = file.name.replace(/\.[^.]+$/, '');
+  return new File(parts, `${base}-9x16.${ext}`, { type: ext === 'mp4' ? 'video/mp4' : 'video/webm' });
+}
+
+async function downloadVideoBlob(video: any): Promise<Blob> {
+  const total = Number(video.size_bytes || 0);
+  const step = 15 * 1024 * 1024;
+  const chunks: BlobPart[] = [];
+  for (let start = 0; start < total; start += step) {
+    const end = Math.min(total - 1, start + step - 1);
+    const res = await fetch(video.media_url, { headers: { Range: `bytes=${start}-${end}` } });
+    if (!res.ok && res.status !== 206) throw new Error('Could not load the video to convert it.');
+    chunks.push(await res.arrayBuffer());
+  }
+  return new Blob(chunks, { type: video.content_type || 'video/mp4' });
 }
 
 function generateUploadId(): string {
@@ -271,6 +402,85 @@ export const App: React.FC = () => {
     }
   };
 
+  const uploadFileToServer = async (
+    file: File,
+    meta: VideoMeta,
+    opts: { targets: PlatformId[]; autoPublish: boolean },
+    onPct?: (fraction: number) => void
+  ) => {
+    const uploadId = generateUploadId();
+    const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE_BYTES));
+
+    for (let c = 0; c < totalChunks; c++) {
+      const start = c * CHUNK_SIZE_BYTES;
+      const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+      const chunkRes = await fetch(
+        `/api/videos/chunk?uploadId=${encodeURIComponent(uploadId)}&index=${c}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file.slice(start, end)
+        }
+      );
+      if (!chunkRes.ok) {
+        const errData = await chunkRes.json().catch(() => ({}));
+        throw new Error(errData?.error || `Chunk upload failed (${chunkRes.status})`);
+      }
+      onPct?.((c + 1) / totalChunks);
+    }
+
+    const completeRes = await fetch('/api/videos/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uploadId,
+        filename: file.name,
+        contentType: file.type || 'video/mp4',
+        sizeBytes: file.size,
+        chunkCount: totalChunks,
+        duration: meta.duration,
+        width: meta.width,
+        height: meta.height,
+        targets: opts.targets,
+        autoPublish: opts.autoPublish
+      })
+    });
+    const completeData = await completeRes.json();
+    if (!completeRes.ok || !completeData.success) {
+      throw new Error(completeData?.error || 'Failed to finalize upload');
+    }
+  };
+
+  const handleFixForShorts = async (video: any) => {
+    setIsUploading(true);
+    setUploadProgress(2);
+    try {
+      showNotification('Converting to vertical 9:16 for Shorts. Keep this tab open and visible...');
+      const blob = await downloadVideoBlob(video);
+      const original = new File([blob], video.filename || 'video.mp4', {
+        type: video.content_type || 'video/mp4'
+      });
+      const converted = await convertToVertical(original, f =>
+        setUploadProgress(Math.max(2, Math.round(f * 80)))
+      );
+      const meta = await extractVideoMeta(converted);
+      await uploadFileToServer(
+        converted,
+        { duration: video.duration || meta.duration, width: 1080, height: 1920 },
+        { targets: video.targets?.length ? video.targets : selectedTargets, autoPublish: false },
+        f => setUploadProgress(80 + Math.round(f * 19))
+      );
+      await fetch(`/api/videos/${video.id}`, { method: 'DELETE' });
+      showNotification('✓ Converted to 9:16. Now press Auto-Post.');
+      await fetchVideos();
+    } catch (e: any) {
+      showNotification(e?.message || 'Conversion failed.');
+    } finally {
+      setIsUploading(false);
+      setUploadProgress(0);
+    }
+  };
+
   const handleFileUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setIsUploading(true);
@@ -283,55 +493,44 @@ export const App: React.FC = () => {
       if (isNetlify) {
         const totalFiles = files.length;
         for (let fIdx = 0; fIdx < totalFiles; fIdx++) {
-          const file = files[fIdx];
-          const uploadId = generateUploadId();
-          const duration = await extractVideoDuration(file);
-          const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE_BYTES));
+          let file = files[fIdx];
+          let meta = await extractVideoMeta(file);
 
-          for (let c = 0; c < totalChunks; c++) {
-            const start = c * CHUNK_SIZE_BYTES;
-            const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
-            const slice = file.slice(start, end);
-
-            const chunkRes = await fetch(
-              `/api/videos/chunk?uploadId=${encodeURIComponent(uploadId)}&index=${c}`,
-              {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/octet-stream' },
-                body: slice
-              }
+          // YouTube only makes Shorts from vertical/square videos: auto-convert horizontal ones.
+          if (selectedTargets.includes('youtube') && meta.width > 0 && meta.width > meta.height) {
+            showNotification(
+              'Horizontal video detected. Converting to 9:16 for YouTube Shorts (keep this tab open)...'
             );
-            if (!chunkRes.ok) {
-              const errData = await chunkRes.json().catch(() => ({}));
-              throw new Error(errData?.error || `Chunk upload failed (${chunkRes.status})`);
+            try {
+              file = await convertToVertical(file, f =>
+                setUploadProgress(
+                  Math.max(5, Math.round(((fIdx + f * 0.8) / totalFiles) * 100))
+                )
+              );
+              meta = { duration: meta.duration, width: 1080, height: 1920 };
+            } catch (convErr: any) {
+              showNotification(
+                (convErr?.message || 'Conversion failed.') +
+                  ' Uploading the original; YouTube will not accept it as a Short.'
+              );
             }
-
-            const fileFraction = (c + 1) / totalChunks;
-            const overallPct = Math.round(((fIdx + fileFraction * 0.9) / totalFiles) * 100);
-            setUploadProgress(Math.max(5, Math.min(95, overallPct)));
           }
 
           const connectedSelected = selectedTargets.filter(t => getPlatformInfo(t)?.connected);
           const shouldAutoPublish = autoPublishOnDrop && connectedSelected.length > 0;
 
-          const completeRes = await fetch('/api/videos/complete', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              uploadId,
-              filename: file.name,
-              contentType: file.type || 'video/mp4',
-              sizeBytes: file.size,
-              chunkCount: totalChunks,
-              duration,
+          await uploadFileToServer(
+            file,
+            meta,
+            {
               targets: shouldAutoPublish ? connectedSelected : selectedTargets,
               autoPublish: shouldAutoPublish
-            })
-          });
-          const completeData = await completeRes.json();
-          if (!completeRes.ok || !completeData.success) {
-            throw new Error(completeData?.error || 'Failed to finalize upload');
-          }
+            },
+            f =>
+              setUploadProgress(
+                Math.max(5, Math.min(95, Math.round(((fIdx + 0.8 + f * 0.2) / totalFiles) * 100)))
+              )
+          );
           setUploadProgress(Math.round(((fIdx + 1) / totalFiles) * 100));
         }
 
@@ -902,6 +1101,27 @@ export const App: React.FC = () => {
                             ? 'Needs Attention'
                             : 'Ready'}
                         </span>
+
+                        {video.width > 0 && video.height > 0 && (
+                          video.width > video.height ? (
+                            <button
+                              onClick={() => handleFixForShorts(video)}
+                              disabled={isUploading}
+                              title="YouTube only makes Shorts from vertical videos. Click to convert to 9:16."
+                              className="text-[10px] font-mono px-3 py-0.5 rounded-full border border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 cursor-pointer disabled:opacity-50"
+                            >
+                              Horizontal: Fix for Shorts (9:16)
+                            </button>
+                          ) : video.duration > 180 ? (
+                            <span className="text-[10px] font-mono px-3 py-0.5 rounded-full border border-amber-400/50 bg-amber-500/15 text-amber-200">
+                              Over 3 min: not a Short
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-mono px-3 py-0.5 rounded-full border border-emerald-400/35 bg-emerald-500/10 text-emerald-300">
+                              Shorts-ready
+                            </span>
+                          )
+                        )}
                       </div>
 
                       <h3 className="text-base font-semibold text-white tracking-tight">

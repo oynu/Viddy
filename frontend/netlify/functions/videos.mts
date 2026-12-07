@@ -111,6 +111,8 @@ export default async (req: Request, context: Context) => {
       sizeBytes?: number;
       chunkCount?: number;
       duration?: number;
+      width?: number;
+      height?: number;
       targets?: PlatformId[];
       destination?: string;
       autoPublish?: boolean;
@@ -146,6 +148,8 @@ export default async (req: Request, context: Context) => {
       size_bytes: Number(body.sizeBytes || 0),
       chunk_count: Number(body.chunkCount),
       duration: Number(body.duration || 0),
+      width: Number(body.width || 0),
+      height: Number(body.height || 0),
       script: meta.script,
       tiktok_hashtags: meta.tiktok_hashtags,
       tiktok_commentary: meta.tiktok_commentary,

@@ -71,6 +71,8 @@ export interface VideoRecord {
   size_bytes: number;
   chunk_count: number;
   duration: number;
+  width?: number;
+  height?: number;
   script: string;
   tiktok_hashtags: string;
   tiktok_commentary: string;
