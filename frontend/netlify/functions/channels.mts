@@ -67,37 +67,40 @@ export default async (req: Request, context: Context) => {
       };
     }
 
-    return Response.json({
-      mode: 'netlify',
-      user: state.profile || null,
-      platforms,
-      // Backward-compatible top-level keys
-      youtube: platforms.youtube,
-      tiktok: platforms.tiktok,
-      oauth_configured: {
-        google: envStatus.google,
-        tiktok: envStatus.tiktok,
-        meta: envStatus.meta,
-        x: envStatus.x,
-        linkedin: envStatus.linkedin,
-        bluesky: true // Always works with zero env vars!
+    return Response.json(
+      {
+        mode: 'netlify',
+        user: state.profile || null,
+        platforms,
+        // Backward-compatible top-level keys
+        youtube: platforms.youtube,
+        tiktok: platforms.tiktok,
+        oauth_configured: {
+          google: envStatus.google,
+          tiktok: envStatus.tiktok,
+          meta: envStatus.meta,
+          x: envStatus.x,
+          linkedin: envStatus.linkedin,
+          bluesky: true // Always works with zero env vars!
+        },
+        bridge: {
+          configured: Boolean(effectiveBridgeKey),
+          from_env: envStatus.lateBridge,
+          profile_id: state.bridge?.profileId || null
+        },
+        callbacks: {
+          google: getCallbackUrl(origin, 'google'),
+          tiktok: getCallbackUrl(origin, 'tiktok'),
+          meta: getCallbackUrl(origin, 'meta'),
+          x: getCallbackUrl(origin, 'x'),
+          linkedin: getCallbackUrl(origin, 'linkedin')
+        },
+        ai_gateway_active: Boolean(
+          Netlify.env.get('OPENAI_BASE_URL') || Netlify.env.get('OPENAI_API_KEY')
+        )
       },
-      bridge: {
-        configured: Boolean(effectiveBridgeKey),
-        from_env: envStatus.lateBridge,
-        profile_id: state.bridge?.profileId || null
-      },
-      callbacks: {
-        google: getCallbackUrl(origin, 'google'),
-        tiktok: getCallbackUrl(origin, 'tiktok'),
-        meta: getCallbackUrl(origin, 'meta'),
-        x: getCallbackUrl(origin, 'x'),
-        linkedin: getCallbackUrl(origin, 'linkedin')
-      },
-      ai_gateway_active: Boolean(
-        Netlify.env.get('OPENAI_BASE_URL') || Netlify.env.get('OPENAI_API_KEY')
-      )
-    });
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   }
 
   // -------------------------------------------------------------------------

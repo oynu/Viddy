@@ -69,7 +69,9 @@ export default async (req: Request, context: Context) => {
   // -------------------------------------------------------------------------
   if (path === '/api/videos' && req.method === 'GET') {
     const videos = await listUserVideos(userId);
-    return Response.json(videos.map(serializeVideo));
+    return Response.json(videos.map(serializeVideo), {
+      headers: { 'Cache-Control': 'no-store' }
+    });
   }
 
   // -------------------------------------------------------------------------
