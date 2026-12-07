@@ -307,7 +307,16 @@ export const App: React.FC = () => {
     active_item: null
   });
 
-  const [selectedTargets, setSelectedTargets] = useState<PlatformId[]>(['youtube']);
+  const [selectedTargets, setSelectedTargets] = useState<PlatformId[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('viddy_selected_targets') || '[]');
+      if (Array.isArray(saved)) {
+        const valid = saved.filter((id: any) => PLATFORMS.some(p => p.id === id)) as PlatformId[];
+        if (valid.length > 0) return valid;
+      }
+    } catch {}
+    return ['youtube'];
+  });
   const [autoPublishOnDrop, setAutoPublishOnDrop] = useState<boolean>(false);
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
@@ -370,6 +379,12 @@ export const App: React.FC = () => {
     } catch (_) {}
   };
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('viddy_selected_targets', JSON.stringify(selectedTargets));
+    } catch {}
+  }, [selectedTargets]);
+
   const fetchQueueStatus = async () => {
     try {
       const res = await fetch('/api/queue/status');
@@ -383,6 +398,13 @@ export const App: React.FC = () => {
     const authError = params.get('auth_error');
 
     if (connected) {
+      const newlyConnected = connected
+        .split(',')
+        .map(p => p.trim() as PlatformId)
+        .filter(p => PLATFORMS.some(m => m.id === p));
+      if (newlyConnected.length > 0) {
+        setSelectedTargets(prev => Array.from(new Set([...prev, ...newlyConnected])));
+      }
       const names = connected
         .split(',')
         .map(p => p.toUpperCase())
@@ -622,6 +644,7 @@ export const App: React.FC = () => {
 
   const handlePublishSingle = async (videoId: string | number) => {
     const connectedSelected = selectedTargets.filter(t => getPlatformInfo(t)?.connected);
+    const disconnectedSelected = selectedTargets.filter(t => !getPlatformInfo(t)?.connected);
     if (connectedSelected.length === 0) {
       const video = videos.find(v => v.id === videoId);
       if (video) {
@@ -643,9 +666,14 @@ export const App: React.FC = () => {
       });
       const data = await res.json();
       if (data.success) {
+        const skippedNote =
+          disconnectedSelected.length > 0
+            ? ` (Connect ${disconnectedSelected.map(t => t.toUpperCase()).join(', ')} in Your Accounts to include it too.)`
+            : '';
         showNotification(
-          data.message ||
-            `Publishing to ${connectedSelected.map(t => t.toUpperCase()).join(', ')}...`
+          (data.message ||
+            `Publishing to ${connectedSelected.map(t => t.toUpperCase()).join(', ')}...`) +
+            skippedNote
         );
         await fetchQueueStatus();
         await fetchVideos();
@@ -1087,6 +1115,20 @@ export const App: React.FC = () => {
             {videos.map(video => {
               const resultsObj = video.results || {};
               const resultEntries = Object.values(resultsObj) as any[];
+              const publishedCount = resultEntries.filter(r => r.status === 'published').length;
+              const failedCount = resultEntries.filter(r => r.status === 'failed').length;
+              const isPartial = video.status === 'published' && failedCount > 0;
+              const connectedSelectedCount = selectedTargets.filter(
+                t => getPlatformInfo(t)?.connected
+              ).length;
+              const deliveryNotes = resultEntries.filter(
+                r =>
+                  r.status === 'published' &&
+                  r.message &&
+                  !/^Published to (YouTube Shorts|TikTok|Instagram|Facebook|X|LinkedIn|Bluesky)$/i.test(
+                    r.message
+                  )
+              );
 
               return (
                 <article
@@ -1104,7 +1146,9 @@ export const App: React.FC = () => {
 
                         <span
                           className={`text-[10px] font-mono px-3 py-0.5 rounded-full border uppercase backdrop-blur-md ${
-                            video.status === 'published'
+                            isPartial
+                              ? 'bg-amber-500/15 text-amber-200 border-amber-400/45'
+                              : video.status === 'published'
                               ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35 shadow-[0_0_12px_rgba(52,211,153,0.25)]'
                               : video.status === 'publishing'
                               ? 'bg-purple-500/25 text-purple-200 border-purple-400/45 animate-pulse shadow-[0_0_14px_rgba(168,85,247,0.35)]'
@@ -1113,7 +1157,9 @@ export const App: React.FC = () => {
                               : 'bg-white/[0.07] text-zinc-200 border-white/[0.16]'
                           }`}
                         >
-                          {video.status === 'published'
+                          {isPartial
+                            ? `Partial (${publishedCount}/${publishedCount + failedCount})`
+                            : video.status === 'published'
                             ? 'Published'
                             : video.status === 'publishing'
                             ? 'Publishing...'
@@ -1169,7 +1215,10 @@ export const App: React.FC = () => {
                             ) : (
                               <Play className="w-3 h-3 fill-current" />
                             )}
-                            <span>{video.status === 'published' ? 'Repost' : 'Auto-Post'}</span>
+                            <span>
+                              {video.status === 'published' ? 'Repost' : 'Auto-Post'}
+                              {connectedSelectedCount > 1 ? ` (${connectedSelectedCount})` : ''}
+                            </span>
                           </button>
                         </>
                       ) : (
@@ -1201,46 +1250,66 @@ export const App: React.FC = () => {
                   </div>
 
                   {resultEntries.length > 0 && (
-                    <div className="flex flex-wrap gap-2">
-                      {resultEntries.map((r: any) => {
-                        const pMeta = PLATFORMS.find(p => p.id === r.platform);
-                        const label = pMeta?.shortLabel || r.platform;
-                        if (r.status === 'published' && r.url) {
-                          return (
-                            <a
-                              key={r.platform}
-                              href={r.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              title={r.message}
-                              className="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 hover:text-white text-[11px] font-mono flex items-center gap-1.5 transition-all"
-                            >
-                              <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                              <span>{label}</span>
-                              <ArrowUpRight className="w-3 h-3" />
-                            </a>
-                          );
-                        }
-                        if (r.status === 'publishing') {
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap gap-2">
+                        {resultEntries.map((r: any) => {
+                          const pMeta = PLATFORMS.find(p => p.id === r.platform);
+                          const label = pMeta?.shortLabel || r.platform;
+                          if (r.status === 'published' && r.url) {
+                            return (
+                              <a
+                                key={r.platform}
+                                href={r.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={r.message}
+                                className="px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 hover:text-white text-[11px] font-mono flex items-center gap-1.5 transition-all"
+                              >
+                                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                                <span>{label}</span>
+                                <ArrowUpRight className="w-3 h-3" />
+                              </a>
+                            );
+                          }
+                          if (r.status === 'publishing') {
+                            return (
+                              <span
+                                key={r.platform}
+                                className="px-3 py-1 rounded-full bg-purple-500/20 border border-purple-400/35 text-purple-200 text-[11px] font-mono flex items-center gap-1.5 animate-pulse"
+                              >
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>{label}</span>
+                              </span>
+                            );
+                          }
                           return (
                             <span
                               key={r.platform}
-                              className="px-3 py-1 rounded-full bg-purple-500/20 border border-purple-400/35 text-purple-200 text-[11px] font-mono flex items-center gap-1.5 animate-pulse"
+                              title={r.message}
+                              className="px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-300 text-[11px] font-mono flex items-center gap-1.5"
                             >
-                              <Loader2 className="w-3 h-3 animate-spin" />
+                              <XCircle className="w-3 h-3 text-rose-400" />
                               <span>{label}</span>
                             </span>
                           );
-                        }
+                        })}
+                      </div>
+
+                      {deliveryNotes.map((r: any) => {
+                        const pMeta = PLATFORMS.find(p => p.id === r.platform);
                         return (
-                          <span
-                            key={r.platform}
-                            title={r.message}
-                            className="px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-300 text-[11px] font-mono flex items-center gap-1.5"
+                          <div
+                            key={`note-${r.platform}`}
+                            className="p-3 bg-purple-500/10 border border-purple-400/30 rounded-2xl text-xs text-purple-100 flex items-start gap-2 backdrop-blur-md"
                           >
-                            <XCircle className="w-3 h-3 text-rose-400" />
-                            <span>{label}</span>
-                          </span>
+                            <CheckCircle2 className="w-4 h-4 shrink-0 text-purple-300 mt-0.5" />
+                            <span>
+                              <strong className="font-mono uppercase text-[11px] text-purple-200">
+                                {pMeta?.shortLabel || r.platform}:
+                              </strong>{' '}
+                              {r.message}
+                            </span>
+                          </div>
                         );
                       })}
                     </div>

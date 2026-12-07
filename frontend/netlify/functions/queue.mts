@@ -59,7 +59,14 @@ export default async (req: Request, context: Context) => {
       if (body.video_ids && body.video_ids.length > 0) {
         return body.video_ids.includes(v.id);
       }
-      return v.status === 'ready' || v.status === 'queued' || v.status === 'failed';
+      if (v.status === 'publishing') return false;
+      const missingTarget = targets.some(t => v.results?.[t]?.status !== 'published');
+      return (
+        v.status === 'ready' ||
+        v.status === 'queued' ||
+        v.status === 'failed' ||
+        missingTarget
+      );
     });
 
     if (pending.length === 0) {
@@ -70,11 +77,15 @@ export default async (req: Request, context: Context) => {
       });
     }
 
+    const skipAlreadyPublished = !(body.video_ids && body.video_ids.length > 0);
     for (const v of pending) {
+      const videoTargets = skipAlreadyPublished
+        ? targets.filter(p => v.results?.[p]?.status !== 'published')
+        : targets;
       v.status = 'publishing';
-      v.targets = targets;
+      v.targets = Array.from(new Set([...(v.targets || []), ...videoTargets]));
       v.error_message = undefined;
-      for (const p of targets) {
+      for (const p of videoTargets) {
         v.results[p] = { platform: p, status: 'publishing' };
       }
       await saveUserVideo(userId, v);
@@ -84,7 +95,8 @@ export default async (req: Request, context: Context) => {
       userId,
       videoIds: pending.map(v => v.id),
       targets,
-      origin
+      origin,
+      skipAlreadyPublished
     });
     const sig = signInternalJob(payload);
 

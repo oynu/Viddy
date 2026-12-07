@@ -211,7 +211,7 @@ async function publishYouTube(
 }
 
 // ---------------------------------------------------------------------------
-// 2. TikTok (Content Posting API v2 — Direct Post with Auto-Fallback to Draft)
+// 2. TikTok (Content Posting API v2 — Direct Post with Auto-Fallback to Inbox)
 // ---------------------------------------------------------------------------
 async function publishTikTok(
   cred: PlatformCredential,
@@ -224,6 +224,10 @@ async function publishTikTok(
   const maxSingleChunk = 64 * 1024 * 1024;
   const chunkSize = totalSize <= maxSingleChunk ? totalSize : 10 * 1024 * 1024;
   const totalChunkCount = Math.max(1, Math.floor(totalSize / chunkSize));
+
+  const rawMime = (video.content_type || 'video/mp4').split(';')[0].trim().toLowerCase();
+  const tiktokMime =
+    rawMime === 'video/quicktime' || rawMime === 'video/webm' ? rawMime : 'video/mp4';
 
   const caption = buildCaption(video, 2200);
   const authHeaders = {
@@ -246,6 +250,9 @@ async function publishTikTok(
     );
     const ci = (await ciRes.json()) as any;
     privacyOptions = ci?.data?.privacy_level_options || [];
+    console.log(
+      `[tiktok] creator_info ok=${ciRes.ok} code=${ci?.error?.code || 'none'} privacy=${JSON.stringify(privacyOptions)} mime=${tiktokMime} bytes=${totalSize}`
+    );
     const maxSecs = Number(ci?.data?.max_video_post_duration_sec || 0);
     if (maxSecs && Number(video.duration || 0) > maxSecs) {
       throw new Error(
@@ -257,7 +264,8 @@ async function publishTikTok(
   }
 
   // 2) Direct Post: try PUBLIC first, then fall back to the most open allowed level.
-  //    Apps that TikTok has not audited yet can only post privately (SELF_ONLY).
+  //    Unaudited / Sandbox apps can only Direct Post when BOTH privacy_level=SELF_ONLY
+  //    AND the TikTok account itself is set to Private.
   const wanted = ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'];
   const tryLevels = (
     privacyOptions.length ? wanted.filter(l => privacyOptions.includes(l)) : wanted
@@ -268,6 +276,8 @@ async function publishTikTok(
   let usedPrivacy = '';
   let initData: any = null;
   let initOk = false;
+  let directRejectCode = '';
+  let directRejectMsg = '';
 
   for (const level of tryLevels) {
     const res = await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', {
@@ -285,13 +295,18 @@ async function publishTikTok(
       })
     });
     initData = (await res.json()) as any;
-    if (res.ok && initData?.error?.code === 'ok' && initData?.data?.upload_url) {
+    const code = initData?.error?.code || '';
+    console.log(
+      `[tiktok] direct init level=${level} http=${res.status} code=${code} hasUrl=${Boolean(initData?.data?.upload_url)}`
+    );
+    if (res.ok && code === 'ok' && initData?.data?.upload_url) {
       initOk = true;
       usedPrivacy = level;
       break;
     }
-    const code = initData?.error?.code;
-    // Only keep trying other privacy levels for privacy-related rejections
+    directRejectCode = code;
+    directRejectMsg = initData?.error?.message || '';
+    // Keep trying stricter privacy levels for privacy-related rejections
     if (
       code !== 'unaudited_client_can_only_post_to_private_accounts' &&
       code !== 'privacy_level_option_mismatch'
@@ -300,7 +315,8 @@ async function publishTikTok(
     }
   }
 
-  // 3) Last resort: upload to the creator's TikTok inbox/drafts.
+  // 3) Fallback: upload to the creator's TikTok mobile app Inbox/Drafts
+  //    (works even on Public accounts while the app is in Sandbox/unaudited mode).
   if (!initOk) {
     mode = 'inbox';
     const res = await fetch(
@@ -312,20 +328,27 @@ async function publishTikTok(
       }
     );
     initData = (await res.json()) as any;
-  }
-
-  const initRes = { ok: Boolean(initData?.data?.upload_url), status: 0 };
-
-  const uploadUrl = initData?.data?.upload_url;
-  const publishId = initData?.data?.publish_id;
-  if (!initRes.ok || !uploadUrl) {
-    const code = initData?.error?.code ? ` [${initData.error.code}]` : '';
-    throw new Error(
-      `TikTok rejected the upload${code}: ${initData?.error?.message || 'unknown error'}`
+    console.log(
+      `[tiktok] inbox init http=${res.status} code=${initData?.error?.code || 'none'} hasUrl=${Boolean(initData?.data?.upload_url)}`
     );
   }
 
-  // Upload chunks sequentially
+  const uploadUrl = initData?.data?.upload_url;
+  const publishId = initData?.data?.publish_id;
+  if (!uploadUrl) {
+    const code = initData?.error?.code ? ` [${initData.error.code}]` : '';
+    const directNote = directRejectCode ? ` (Direct Post: ${directRejectCode})` : '';
+    if (initData?.error?.code === 'spam_risk_too_many_pending_share') {
+      throw new Error(
+        `TikTok Inbox is full (max 5 pending drafts). Open the TikTok mobile app, clear or post your pending Inbox notifications, then retry.${directNote}`
+      );
+    }
+    throw new Error(
+      `TikTok rejected the upload${code}: ${initData?.error?.message || directRejectMsg || 'unknown error'}${directNote}`
+    );
+  }
+
+  // 4) Upload video chunks sequentially
   for (let i = 0; i < totalChunkCount; i++) {
     const start = i * chunkSize;
     const endExclusive =
@@ -335,22 +358,26 @@ async function publishTikTok(
     const putRes = await fetch(uploadUrl, {
       method: 'PUT',
       headers: {
-        'Content-Type': video.content_type || 'video/mp4',
+        'Content-Type': tiktokMime,
         'Content-Length': String(slice.byteLength),
         'Content-Range': `bytes ${start}-${endExclusive - 1}/${totalSize}`
       },
       body: toBody(slice)
     });
     if (!putRes.ok && putRes.status !== 206) {
+      const errBody = await putRes.text().catch(() => '');
+      console.error(`[tiktok] chunk ${i + 1}/${totalChunkCount} http=${putRes.status} body=${errBody.slice(0, 200)}`);
       throw new Error(`TikTok chunk ${i + 1}/${totalChunkCount} failed (${putRes.status})`);
     }
   }
 
-  // Confirm TikTok actually accepted & processed the video (poll up to ~90s).
+  // 5) Poll TikTok processing status (faster initial checks, up to ~60s total)
   let finalStatus = '';
+  let statusError = '';
   if (publishId) {
-    for (let attempt = 0; attempt < 18; attempt++) {
-      await sleep(5000);
+    const delays = [2000, 3000, 3000, 4000, 4000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000];
+    for (let attempt = 0; attempt < delays.length; attempt++) {
+      await sleep(delays[attempt]);
       const stRes = await fetch(
         'https://open.tiktokapis.com/v2/post/publish/status/fetch/',
         {
@@ -359,27 +386,61 @@ async function publishTikTok(
           body: JSON.stringify({ publish_id: publishId })
         }
       );
-      const st = (await stRes.json()) as any;
+      const st = (await stRes.json().catch(() => ({}))) as any;
+      if (!stRes.ok || (st?.error?.code && st.error.code !== 'ok')) {
+        statusError = `${st?.error?.code || stRes.status}: ${st?.error?.message || 'status fetch failed'}`;
+        console.warn(`[tiktok] status/fetch attempt=${attempt + 1} err=${statusError}`);
+        // Don't loop 60s on a permanent auth/param error
+        if (stRes.status === 401 || stRes.status === 403 || st?.error?.code === 'scope_not_authorized') {
+          break;
+        }
+        continue;
+      }
       finalStatus = st?.data?.status || '';
+      if (attempt === 0 || finalStatus === 'FAILED' || finalStatus === 'PUBLISH_COMPLETE' || finalStatus === 'SEND_TO_USER_INBOX') {
+        console.log(`[tiktok] status/fetch attempt=${attempt + 1} mode=${mode} status=${finalStatus} fail=${st?.data?.fail_reason || 'none'}`);
+      }
       if (finalStatus === 'FAILED') {
-        throw new Error(`TikTok failed to process the video: ${st?.data?.fail_reason || 'unknown reason'}`);
+        const reason = st?.data?.fail_reason || 'unknown reason';
+        throw new Error(
+          `TikTok failed to process the video (${reason}).${
+            tiktokMime === 'video/webm' ? ' Try uploading an H.264 MP4 file if TikTok rejected WebM.' : ''
+          }`
+        );
       }
       if (finalStatus === 'PUBLISH_COMPLETE' || finalStatus === 'SEND_TO_USER_INBOX') break;
     }
   }
 
   if (mode === 'inbox') {
+    const sandboxTip =
+      directRejectCode === 'unaudited_client_can_only_post_to_private_accounts'
+        ? ' (TikTok Sandbox requires your TikTok account to be set to Private for instant Direct Post.)'
+        : '';
+    if (finalStatus !== 'SEND_TO_USER_INBOX') {
+      return {
+        url: 'https://www.tiktok.com/messages',
+        message: `Uploaded to TikTok Inbox (${finalStatus || statusError || 'processing'}). Open the TikTok mobile app → Inbox → System Notifications in 1–2 min to post it.${sandboxTip}`
+      };
+    }
     return {
-      url: 'https://www.tiktok.com/tiktokstudio/content',
-      message:
-        'Uploaded to your TikTok drafts. Open the TikTok app and tap the notification to publish it.'
+      url: 'https://www.tiktok.com/messages',
+      message: `Sent to your TikTok mobile app Inbox! Open TikTok on your phone → Inbox → System Notifications to tap Post.${sandboxTip}`
     };
   }
+
+  if (finalStatus !== 'PUBLISH_COMPLETE') {
+    return {
+      url: 'https://www.tiktok.com/tiktokstudio/content',
+      message: `Uploaded to TikTok (${usedPrivacy}, status: ${finalStatus || statusError || 'processing'}). Check TikTok Studio in 1–2 min.`
+    };
+  }
+
   return {
     url: 'https://www.tiktok.com/tiktokstudio/content',
     message:
       usedPrivacy === 'SELF_ONLY'
-        ? 'Posted to TikTok as PRIVATE (TikTok only allows private posts until the app passes their audit).'
+        ? 'Published to TikTok as Private (Only me) — TikTok restricts Sandbox apps to private posts until Production audit.'
         : 'Published to TikTok'
   };
 }
@@ -902,7 +963,8 @@ export async function publishVideoToPlatforms(
   accountState: UserAccountState,
   video: VideoRecord,
   targets: PlatformId[],
-  signedVideoUrl: string
+  signedVideoUrl: string,
+  onOutcome?: (outcome: PublishOutcome) => Promise<void>
 ): Promise<PublishOutcome[]> {
   // Only assemble full binary buffer if at least one direct binary uploader needs it
   const needsBinary = targets.some(p => {
@@ -916,65 +978,69 @@ export async function publishVideoToPlatforms(
 
   const outcomes = await Promise.all(
     targets.map(async (platform): Promise<PublishOutcome> => {
+      const startedAt = Date.now();
+      let outcome: PublishOutcome;
       let cred = accountState.platforms[platform];
       if (!cred || !cred.connected) {
-        return {
+        outcome = {
           platform,
           success: false,
-          message: `${platform} is not connected yet. Connect it in Social Accounts.`
+          message: `${platform} is not connected yet. Connect it in Your Accounts.`
         };
+      } else {
+        try {
+          // Refresh OAuth token automatically if expiring
+          const refreshed = await refreshPlatformTokenIfNeeded(cred);
+          if (refreshed.accessToken !== cred.accessToken) {
+            accountState.platforms[platform] = refreshed;
+            cred = refreshed;
+            accountMutated = true;
+          }
+
+          if (platform === 'youtube') {
+            const res = await publishYouTube(cred, video, videoBytes!);
+            outcome = { platform, success: true, ...res };
+          } else if (platform === 'tiktok') {
+            const res = await publishTikTok(cred, video, videoBytes!);
+            outcome = { platform, success: true, ...res };
+          } else if (platform === 'instagram') {
+            const res = await publishInstagram(cred, video, signedVideoUrl);
+            outcome = { platform, success: true, ...res };
+          } else if (platform === 'facebook') {
+            const res = await publishFacebook(cred, video, videoBytes!);
+            outcome = { platform, success: true, ...res };
+          } else if (platform === 'x') {
+            const res = await publishX(cred, video, videoBytes!);
+            outcome = { platform, success: true, ...res };
+          } else if (platform === 'linkedin') {
+            const res = await publishLinkedIn(cred, video, videoBytes!);
+            outcome = { platform, success: true, ...res };
+          } else if (platform === 'bluesky') {
+            const res = await publishBluesky(cred, video, videoBytes!);
+            outcome = { platform, success: true, ...res };
+          } else {
+            outcome = {
+              platform,
+              success: false,
+              message: `Unsupported platform: ${platform}`
+            };
+          }
+        } catch (err: any) {
+          outcome = {
+            platform,
+            success: false,
+            message: err?.message || `Failed to publish to ${platform}`
+          };
+        }
       }
 
-      try {
-        // Refresh OAuth token automatically if expiring
-        const refreshed = await refreshPlatformTokenIfNeeded(cred);
-        if (refreshed.accessToken !== cred.accessToken) {
-          accountState.platforms[platform] = refreshed;
-          cred = refreshed;
-          accountMutated = true;
-        }
-
-        if (platform === 'youtube') {
-          const res = await publishYouTube(cred, video, videoBytes!);
-          return { platform, success: true, ...res };
-        }
-        if (platform === 'tiktok') {
-          const res = await publishTikTok(cred, video, videoBytes!);
-          return { platform, success: true, ...res };
-        }
-        if (platform === 'instagram') {
-          const res = await publishInstagram(cred, video, signedVideoUrl);
-          return { platform, success: true, ...res };
-        }
-        if (platform === 'facebook') {
-          const res = await publishFacebook(cred, video, videoBytes!);
-          return { platform, success: true, ...res };
-        }
-        if (platform === 'x') {
-          const res = await publishX(cred, video, videoBytes!);
-          return { platform, success: true, ...res };
-        }
-        if (platform === 'linkedin') {
-          const res = await publishLinkedIn(cred, video, videoBytes!);
-          return { platform, success: true, ...res };
-        }
-        if (platform === 'bluesky') {
-          const res = await publishBluesky(cred, video, videoBytes!);
-          return { platform, success: true, ...res };
-        }
-
-        return {
-          platform,
-          success: false,
-          message: `Unsupported platform: ${platform}`
-        };
-      } catch (err: any) {
-        return {
-          platform,
-          success: false,
-          message: err?.message || `Failed to publish to ${platform}`
-        };
+      console.log(
+        `[publish] video=${video.id} platform=${platform} ok=${outcome.success} ms=${Date.now() - startedAt} msg=${outcome.message.slice(0, 180)}`
+      );
+      if (onOutcome) {
+        await onOutcome(outcome).catch(() => {});
       }
+      return outcome;
     })
   );
 
