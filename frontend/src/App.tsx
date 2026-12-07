@@ -15,13 +15,9 @@ import {
   Zap,
   Link2,
   LogOut,
-  RefreshCw,
   CheckCircle2,
   XCircle,
-  ChevronDown,
-  ChevronUp,
-  Share2,
-  Lock
+  Share2
 } from 'lucide-react';
 import { LiquidGlassCanvas } from './components/LiquidGlassCanvas';
 
@@ -40,8 +36,6 @@ interface PlatformMeta {
   shortLabel: string;
   oauthProvider?: 'google' | 'tiktok' | 'meta' | 'x' | 'linkedin';
   quickUploadUrl: string;
-  consoleUrl?: string;
-  envVars?: string[];
 }
 
 const PLATFORMS: PlatformMeta[] = [
@@ -50,54 +44,42 @@ const PLATFORMS: PlatformMeta[] = [
     label: 'YouTube Shorts',
     shortLabel: 'YouTube',
     oauthProvider: 'google',
-    quickUploadUrl: 'https://studio.youtube.com/',
-    consoleUrl: 'https://console.cloud.google.com/apis/credentials',
-    envVars: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET']
+    quickUploadUrl: 'https://studio.youtube.com/'
   },
   {
     id: 'tiktok',
     label: 'TikTok',
     shortLabel: 'TikTok',
     oauthProvider: 'tiktok',
-    quickUploadUrl: 'https://www.tiktok.com/tiktokstudio/upload',
-    consoleUrl: 'https://developers.tiktok.com/apps',
-    envVars: ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET']
+    quickUploadUrl: 'https://www.tiktok.com/tiktokstudio/upload'
   },
   {
     id: 'instagram',
     label: 'Instagram Reels',
     shortLabel: 'Instagram',
     oauthProvider: 'meta',
-    quickUploadUrl: 'https://www.instagram.com/',
-    consoleUrl: 'https://developers.facebook.com/apps',
-    envVars: ['META_APP_ID', 'META_APP_SECRET']
+    quickUploadUrl: 'https://www.instagram.com/'
   },
   {
     id: 'facebook',
     label: 'Facebook Reels',
     shortLabel: 'Facebook',
     oauthProvider: 'meta',
-    quickUploadUrl: 'https://www.facebook.com/reels/create',
-    consoleUrl: 'https://developers.facebook.com/apps',
-    envVars: ['META_APP_ID', 'META_APP_SECRET']
+    quickUploadUrl: 'https://www.facebook.com/reels/create'
   },
   {
     id: 'x',
     label: 'X (Twitter)',
     shortLabel: 'X',
     oauthProvider: 'x',
-    quickUploadUrl: 'https://x.com/compose/post',
-    consoleUrl: 'https://developer.x.com/en/portal/dashboard',
-    envVars: ['X_CLIENT_ID', 'X_CLIENT_SECRET']
+    quickUploadUrl: 'https://x.com/compose/post'
   },
   {
     id: 'linkedin',
     label: 'LinkedIn',
     shortLabel: 'LinkedIn',
     oauthProvider: 'linkedin',
-    quickUploadUrl: 'https://www.linkedin.com/feed/',
-    consoleUrl: 'https://www.linkedin.com/developers/apps',
-    envVars: ['LINKEDIN_CLIENT_ID', 'LINKEDIN_CLIENT_SECRET']
+    quickUploadUrl: 'https://www.linkedin.com/feed/'
   },
   {
     id: 'bluesky',
@@ -164,9 +146,7 @@ export const App: React.FC = () => {
     mode: 'netlify',
     user: null,
     platforms: {},
-    oauth_configured: {},
-    bridge: { configured: false, from_env: false },
-    callbacks: {}
+    oauth_configured: {}
   });
   const [queueStatus, setQueueStatus] = useState<any>({
     is_running: false,
@@ -184,19 +164,11 @@ export const App: React.FC = () => {
   const [notification, setNotification] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Simple single-screen Connections modal
   const [showChannelsModal, setShowChannelsModal] = useState<boolean>(false);
   const [showBlueskyForm, setShowBlueskyForm] = useState<boolean>(false);
-  const [showAdvancedOAuth, setShowAdvancedOAuth] = useState<boolean>(false);
-
-  // Bluesky quick connect
   const [bskyHandle, setBskyHandle] = useState<string>('');
   const [bskyPassword, setBskyPassword] = useState<string>('');
   const [bskyConnecting, setBskyConnecting] = useState<boolean>(false);
-
-  // 1-Key Unlock (Zernio)
-  const [bridgeApiKey, setBridgeApiKey] = useState<string>('');
-  const [bridgeBusy, setBridgeBusy] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -215,19 +187,10 @@ export const App: React.FC = () => {
   };
 
   const connectedPlatforms = PLATFORMS.filter(p => getPlatformInfo(p.id)?.connected);
-  const isBridgeReady = Boolean(channels?.bridge?.configured);
-  const hasAnyDirectOAuth = Boolean(
-    channels?.oauth_configured?.google ||
-      channels?.oauth_configured?.tiktok ||
-      channels?.oauth_configured?.meta ||
-      channels?.oauth_configured?.x ||
-      channels?.oauth_configured?.linkedin
-  );
 
-  const isPlatformOneClickReady = (meta: PlatformMeta) => {
+  const isDirectLoginReady = (meta: PlatformMeta) => {
     if (meta.id === 'bluesky') return true;
-    if (meta.oauthProvider && channels?.oauth_configured?.[meta.oauthProvider]) return true;
-    return isBridgeReady;
+    return Boolean(meta.oauthProvider && channels?.oauth_configured?.[meta.oauthProvider]);
   };
 
   const fetchVideos = async () => {
@@ -237,9 +200,9 @@ export const App: React.FC = () => {
     } catch (_) {}
   };
 
-  const fetchChannels = async (syncBridge = false) => {
+  const fetchChannels = async () => {
     try {
-      const res = await fetch(syncBridge ? '/api/channels?sync=1' : '/api/channels');
+      const res = await fetch('/api/channels');
       if (res.ok) {
         const data = await res.json();
         setChannels(data);
@@ -266,7 +229,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const connected = params.get('connected');
-    const bridgeConnected = params.get('bridge_connected');
     const authError = params.get('auth_error');
 
     if (connected) {
@@ -275,18 +237,16 @@ export const App: React.FC = () => {
         .map(p => p.toUpperCase())
         .join(' + ');
       showNotification(`✓ Connected ${names}!`);
-    } else if (bridgeConnected) {
-      showNotification(`✓ Connected ${bridgeConnected.toUpperCase()}!`);
     } else if (authError) {
       showNotification(authError);
     }
 
-    if (connected || bridgeConnected || authError) {
+    if (connected || authError) {
       window.history.replaceState({}, '', '/');
     }
 
     fetchVideos();
-    fetchChannels(Boolean(bridgeConnected));
+    fetchChannels();
     fetchQueueStatus();
 
     const interval = setInterval(() => {
@@ -351,6 +311,9 @@ export const App: React.FC = () => {
             setUploadProgress(Math.max(5, Math.min(95, overallPct)));
           }
 
+          const connectedSelected = selectedTargets.filter(t => getPlatformInfo(t)?.connected);
+          const shouldAutoPublish = autoPublishOnDrop && connectedSelected.length > 0;
+
           const completeRes = await fetch('/api/videos/complete', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -361,8 +324,8 @@ export const App: React.FC = () => {
               sizeBytes: file.size,
               chunkCount: totalChunks,
               duration,
-              targets: selectedTargets,
-              autoPublish: autoPublishOnDrop && connectedPlatforms.length > 0
+              targets: shouldAutoPublish ? connectedSelected : selectedTargets,
+              autoPublish: shouldAutoPublish
             })
           });
           const completeData = await completeRes.json();
@@ -374,7 +337,7 @@ export const App: React.FC = () => {
 
         showNotification(
           autoPublishOnDrop && connectedPlatforms.length > 0
-            ? `Uploaded & publishing to ${selectedTargets.map(t => t.toUpperCase()).join(', ')}!`
+            ? `Uploaded & publishing to your connected account(s)!`
             : `Imported ${totalFiles} video(s) & crafted viral captions!`
         );
       } else {
@@ -400,45 +363,17 @@ export const App: React.FC = () => {
     }
   };
 
-  // Smart 1-click connect: uses Direct OAuth if configured, else Zernio 1-click OAuth automatically!
-  const handleConnectPlatform = async (meta: PlatformMeta) => {
-    if (meta.id === 'bluesky' && !isBridgeReady) {
+  const handleConnectPlatform = (meta: PlatformMeta) => {
+    if (meta.id === 'bluesky') {
       setShowBlueskyForm(prev => !prev);
       return;
     }
-
     if (meta.oauthProvider && channels?.oauth_configured?.[meta.oauthProvider]) {
       window.location.href = `/api/auth/${meta.oauthProvider}/start`;
-      return;
     }
-
-    if (isBridgeReady) {
-      setBridgeBusy(true);
-      try {
-        const res = await fetch('/api/channels/bridge/connect', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ platform: meta.id })
-        });
-        const data = await res.json();
-        if (data.success && data.auth_url) {
-          window.location.href = data.auth_url;
-        } else {
-          showNotification(data.error || `Could not open ${meta.label} login.`);
-        }
-      } catch {
-        showNotification(`Could not open ${meta.label} login.`);
-      } finally {
-        setBridgeBusy(false);
-      }
-      return;
-    }
-
-    setShowChannelsModal(true);
-    showNotification('Paste your free Zernio key once to unlock 1-click sign-in for all 7 platforms.');
   };
 
-  const handleQuickShare = async (video: any) => {
+  const handleQuickShare = async (video: any, targetId?: PlatformId) => {
     const caption = `${video.title}\n\n${video.tiktok_hashtags || ''}`.trim();
     try {
       await navigator.clipboard.writeText(caption);
@@ -446,9 +381,9 @@ export const App: React.FC = () => {
 
     const mediaUrl = getVideoSrc(video);
     const navAny = navigator as any;
-    if (navAny.share && mediaUrl) {
+    if (!targetId && navAny.share && mediaUrl) {
       try {
-        showNotification('Caption copied! Opening share menu...');
+        showNotification('Caption copied! Opening share sheet...');
         const blob = await fetch(mediaUrl).then(r => r.blob());
         const file = new File([blob], video.filename || 'viddy-video.mp4', {
           type: video.content_type || 'video/mp4'
@@ -457,21 +392,24 @@ export const App: React.FC = () => {
           await navAny.share({ files: [file], title: video.title, text: caption });
           return;
         }
-      } catch (_) {
-        // User cancelled or file share unsupported — fall through cleanly
-      }
+      } catch (_) {}
     }
 
-    const firstTarget = PLATFORMS.find(p => p.id === selectedTargets[0]) || PLATFORMS[0];
-    showNotification(`Caption copied! Opening ${firstTarget.label}...`);
-    window.open(firstTarget.quickUploadUrl, '_blank', 'noopener,noreferrer');
+    const chosen =
+      PLATFORMS.find(p => p.id === (targetId || selectedTargets[0])) || PLATFORMS[0];
+    showNotification(`Caption copied! Opening ${chosen.label}...`);
+    window.open(chosen.quickUploadUrl, '_blank', 'noopener,noreferrer');
   };
 
   const handlePublishSingle = async (videoId: string | number) => {
     const connectedSelected = selectedTargets.filter(t => getPlatformInfo(t)?.connected);
     if (connectedSelected.length === 0) {
-      setShowChannelsModal(true);
-      showNotification('Connect an account first — or click Quick Share to post immediately.');
+      const video = videos.find(v => v.id === videoId);
+      if (video) {
+        handleQuickShare(video);
+      } else {
+        setShowChannelsModal(true);
+      }
       return;
     }
 
@@ -504,7 +442,7 @@ export const App: React.FC = () => {
     const connectedSelected = selectedTargets.filter(t => getPlatformInfo(t)?.connected);
     if (connectedSelected.length === 0) {
       setShowChannelsModal(true);
-      showNotification('Connect at least one account first.');
+      showNotification('Connect an account first, or use Quick Share on any video.');
       return;
     }
     try {
@@ -599,53 +537,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSaveBridgeKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!bridgeApiKey.trim()) return;
-    setBridgeBusy(true);
-    try {
-      const res = await fetch('/api/channels/bridge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ api_key: bridgeApiKey.trim() })
-      });
-      const data = await res.json();
-      if (data.success) {
-        showNotification(
-          data.synced_count > 0
-            ? `✓ Unlocked! Synced ${data.synced_count} account(s).`
-            : '✓ Unlocked! Click Connect on any platform below.'
-        );
-        setBridgeApiKey('');
-        await fetchChannels();
-      } else {
-        showNotification(data.error || 'Invalid key — double check and try again.');
-      }
-    } catch {
-      showNotification('Could not activate key.');
-    } finally {
-      setBridgeBusy(false);
-    }
-  };
-
-  const handleBridgeSync = async () => {
-    setBridgeBusy(true);
-    try {
-      const res = await fetch('/api/channels/bridge/sync', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
-        showNotification(`✓ Synced ${data.synced_count} account(s).`);
-        await fetchChannels();
-      } else {
-        showNotification(data.error || 'Sync failed.');
-      }
-    } catch {
-      showNotification('Sync failed.');
-    } finally {
-      setBridgeBusy(false);
-    }
-  };
-
   const handleDisconnect = async (platform: string) => {
     try {
       await fetch('/api/channels/disconnect', {
@@ -687,17 +578,16 @@ export const App: React.FC = () => {
     return '';
   };
 
+  const anySelectedConnected = selectedTargets.some(t => getPlatformInfo(t)?.connected);
+
   return (
     <div className="min-h-screen text-white selection:bg-purple-500 selection:text-white font-sans antialiased relative overflow-x-hidden pb-24">
-      {/* Interactive 3D Liquid Glass & Playful Cursor Canvas */}
       <LiquidGlassCanvas />
 
-      {/* Ambient Deep Purple & White Liquid Glow Spheres */}
       <div className="fixed -top-44 left-1/2 -translate-x-1/2 w-[960px] h-[520px] bg-gradient-to-b from-purple-500/[0.18] via-fuchsia-500/[0.06] to-transparent rounded-full blur-[130px] pointer-events-none -z-10" />
       <div className="fixed top-1/4 -left-40 w-[580px] h-[580px] bg-violet-600/[0.1] rounded-full blur-[130px] pointer-events-none -z-10" />
       <div className="fixed top-1/2 -right-40 w-[580px] h-[580px] bg-purple-500/[0.1] rounded-full blur-[130px] pointer-events-none -z-10" />
 
-      {/* Liquid Glass Toast Notification */}
       {notification && (
         <div className="fixed top-6 right-6 z-50 glass-modal px-4 py-2.5 rounded-full text-xs font-medium flex items-center gap-2.5 shadow-2xl border border-purple-400/35 max-w-md animate-in fade-in slide-in-from-top-2 duration-200">
           <span className="w-2 h-2 shrink-0 rounded-full bg-purple-400 shadow-[0_0_10px_rgba(192,132,252,1)] animate-pulse" />
@@ -705,7 +595,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Floating Liquid Glass Header Capsule */}
+      {/* Floating Liquid Glass Header */}
       <div className="sticky top-5 z-40 max-w-4xl mx-auto px-4 w-full relative">
         <header className="glass-panel rounded-2xl px-5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-all relative overflow-hidden">
           <div className="absolute top-0 left-10 right-10 h-[1px] bg-gradient-to-r from-transparent via-purple-300/60 to-transparent pointer-events-none" />
@@ -732,7 +622,6 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {/* Simple, Clean Account Controls */}
           <div className="flex items-center gap-2.5 flex-wrap">
             {channels?.user ? (
               <div className="flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full glass-pill border-purple-400/35">
@@ -772,7 +661,7 @@ export const App: React.FC = () => {
             <button
               onClick={() => setShowChannelsModal(true)}
               className={`px-4 py-1.5 rounded-full text-xs flex items-center gap-2 transition-all cursor-pointer ${
-                connectedPlatforms.length > 0
+                connectedPlatforms.length > 0 || channels?.oauth_configured?.google
                   ? 'glass-pill font-mono text-white border-purple-400/35 hover:border-purple-300/70'
                   : 'liquid-btn-primary font-semibold'
               }`}
@@ -780,8 +669,8 @@ export const App: React.FC = () => {
               <Link2 className="w-3.5 h-3.5" />
               <span>
                 {connectedPlatforms.length > 0
-                  ? `Connected (${connectedPlatforms.length}/7)`
-                  : 'Connect Socials'}
+                  ? `Accounts (${connectedPlatforms.length})`
+                  : 'Accounts'}
               </span>
               {connectedPlatforms.length > 0 && (
                 <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]" />
@@ -801,7 +690,7 @@ export const App: React.FC = () => {
         </header>
       </div>
 
-      {/* Main Container */}
+      {/* Main Content */}
       <main className="max-w-3xl mx-auto px-6 pt-10 space-y-8 relative z-10">
         {/* Multi-Platform Target Picker */}
         <div className="space-y-3">
@@ -826,7 +715,7 @@ export const App: React.FC = () => {
                 onClick={() => setShowChannelsModal(true)}
                 className="text-[11px] font-mono text-zinc-300 hover:text-purple-200 transition-colors cursor-pointer"
               >
-                + Connect
+                Manage Accounts
               </button>
             </div>
           </div>
@@ -961,7 +850,7 @@ export const App: React.FC = () => {
               </span>
             </span>
 
-            {pendingVideos.length > 0 && (
+            {pendingVideos.length > 0 && anySelectedConnected && (
               <button
                 onClick={handlePublishAll}
                 className="px-5 py-2 rounded-full liquid-btn-primary text-xs font-bold flex items-center gap-2 transition-all cursor-pointer"
@@ -1021,27 +910,37 @@ export const App: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                      <button
-                        onClick={() => handleQuickShare(video)}
-                        title="Copy viral caption & share directly (no login required)"
-                        className="px-3.5 py-1.5 rounded-full glass-pill hover:border-purple-300/60 text-xs font-medium text-purple-100 flex items-center gap-1.5 cursor-pointer transition-all"
-                      >
-                        <Share2 className="w-3.5 h-3.5" />
-                        <span>Quick Share</span>
-                      </button>
-
-                      <button
-                        onClick={() => handlePublishSingle(video.id)}
-                        disabled={video.status === 'publishing'}
-                        className="px-4 py-1.5 rounded-full liquid-btn-primary text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all shadow-sm disabled:opacity-50"
-                      >
-                        {video.status === 'publishing' ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Play className="w-3 h-3 fill-current" />
-                        )}
-                        <span>{video.status === 'published' ? 'Repost' : 'Auto-Post'}</span>
-                      </button>
+                      {anySelectedConnected ? (
+                        <>
+                          <button
+                            onClick={() => handleQuickShare(video)}
+                            className="px-3.5 py-1.5 rounded-full glass-pill hover:border-purple-300/60 text-xs font-medium text-purple-100 flex items-center gap-1.5 cursor-pointer transition-all"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            <span>Share</span>
+                          </button>
+                          <button
+                            onClick={() => handlePublishSingle(video.id)}
+                            disabled={video.status === 'publishing'}
+                            className="px-4 py-1.5 rounded-full liquid-btn-primary text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all shadow-sm disabled:opacity-50"
+                          >
+                            {video.status === 'publishing' ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Play className="w-3 h-3 fill-current" />
+                            )}
+                            <span>{video.status === 'published' ? 'Repost' : 'Auto-Post'}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          onClick={() => handleQuickShare(video)}
+                          className="px-4 py-1.5 rounded-full liquid-btn-primary text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all shadow-sm"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Copy Caption & Post</span>
+                        </button>
+                      )}
 
                       <button
                         onClick={() => handleRegenerateMetadata(video.id)}
@@ -1198,226 +1097,146 @@ export const App: React.FC = () => {
         )}
       </main>
 
-      {/* Ultra-Clean Single-Screen Connect Socials Modal */}
+      {/* Clean, Private, Per-User Accounts Modal */}
       {showChannelsModal && (
         <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-2xl flex items-center justify-center p-4 animate-in fade-in duration-200"
           onClick={() => setShowChannelsModal(false)}
         >
           <div
-            className="glass-modal rounded-3xl max-w-lg w-full max-h-[86vh] flex flex-col shadow-2xl relative overflow-hidden animate-in zoom-in-95 duration-200"
+            className="glass-modal rounded-3xl max-w-lg w-full max-h-[85vh] flex flex-col shadow-2xl relative overflow-hidden animate-in zoom-in-95 duration-200"
             onClick={e => e.stopPropagation()}
           >
             <div className="absolute top-0 left-8 right-8 h-[1.5px] bg-gradient-to-r from-transparent via-purple-300/70 to-transparent pointer-events-none" />
 
-            {/* Header */}
             <div className="flex items-center justify-between border-b border-white/[0.12] px-6 py-4 shrink-0">
               <div className="flex items-center gap-2.5">
                 <span className="w-2 h-2 rounded-full bg-purple-400 shadow-[0_0_8px_rgba(192,132,252,1)]" />
                 <h3 className="text-sm font-semibold tracking-wider text-white font-mono uppercase">
-                  Connect Socials
+                  Your Accounts
                 </h3>
               </div>
-              <div className="flex items-center gap-2">
-                {isBridgeReady && (
-                  <button
-                    onClick={handleBridgeSync}
-                    disabled={bridgeBusy}
-                    title="Refresh connected accounts"
-                    className="w-7 h-7 rounded-full glass-pill flex items-center justify-center text-purple-200 hover:text-white cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${bridgeBusy ? 'animate-spin' : ''}`} />
-                  </button>
-                )}
-                <button
-                  onClick={() => setShowChannelsModal(false)}
-                  className="w-7 h-7 rounded-full glass-pill flex items-center justify-center text-zinc-300 hover:text-white text-xs font-mono cursor-pointer transition-colors"
-                >
-                  ✕
-                </button>
-              </div>
+              <button
+                onClick={() => setShowChannelsModal(false)}
+                className="w-7 h-7 rounded-full glass-pill flex items-center justify-center text-zinc-300 hover:text-white text-xs font-mono cursor-pointer transition-colors"
+              >
+                ✕
+              </button>
             </div>
 
-            <div className="p-6 space-y-4 overflow-y-auto">
-              {/* Simple 30-Second Unlock Card (only shown when 1-click connect isn't unlocked yet) */}
-              {!isBridgeReady && !hasAnyDirectOAuth && (
-                <div className="p-4 rounded-2xl bg-purple-500/15 border border-purple-400/35 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-white">
-                      Unlock 1-Click Login for All 7 Platforms
-                    </span>
-                    <a
-                      href="https://zernio.com"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[11px] font-semibold text-purple-200 hover:text-white flex items-center gap-1 underline"
-                    >
-                      <span>Get free key</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                  <p className="text-[11px] text-zinc-300 leading-relaxed">
-                    Sign in with Google at <strong>zernio.com</strong> (free, 30 sec), copy your API key, and paste it once below — then every button turns into 1-click sign-in.
-                  </p>
-                  <form onSubmit={handleSaveBridgeKey} className="flex gap-2">
-                    <input
-                      type="password"
-                      placeholder="Paste Zernio API key..."
-                      value={bridgeApiKey}
-                      onChange={e => setBridgeApiKey(e.target.value)}
-                      className="flex-1 bg-black/55 border border-purple-300/30 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 font-mono focus:outline-none focus:border-purple-300"
-                    />
-                    <button
-                      type="submit"
-                      disabled={bridgeBusy || !bridgeApiKey.trim()}
-                      className="px-4 py-2 rounded-full liquid-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
-                    >
-                      {bridgeBusy ? '...' : 'Unlock'}
-                    </button>
-                  </form>
-                </div>
-              )}
+            <div className="p-6 space-y-2.5 overflow-y-auto">
+              <p className="text-[11px] text-zinc-400 pb-1">
+                Private to your browser session. Only you can access your connected accounts.
+              </p>
 
-              {/* Clean 1-Click List of All 7 Platforms */}
-              <div className="space-y-2">
-                {PLATFORMS.map(meta => {
-                  const info = getPlatformInfo(meta.id);
-                  const ready = isPlatformOneClickReady(meta);
+              {PLATFORMS.map(meta => {
+                const info = getPlatformInfo(meta.id);
+                const directReady = isDirectLoginReady(meta);
 
-                  return (
-                    <div
-                      key={meta.id}
-                      className="rounded-2xl bg-white/[0.04] border border-white/[0.11] px-4 py-3 space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${
-                              info.connected
-                                ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]'
-                                : ready
-                                ? 'bg-purple-400/70'
-                                : 'bg-zinc-600'
-                            }`}
-                          />
-                          <div className="min-w-0">
-                            <span className="text-xs font-semibold text-white block truncate">
-                              {meta.label}
-                            </span>
-                            {info.connected && (
-                              <span className="text-[11px] font-mono text-emerald-300/90 block truncate">
-                                {info.account_name}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          {info.connected ? (
-                            <button
-                              onClick={() => handleDisconnect(meta.id)}
-                              className="px-3 py-1 rounded-full glass-pill text-[11px] font-mono text-zinc-300 hover:text-rose-300 cursor-pointer"
-                            >
-                              Disconnect
-                            </button>
-                          ) : ready ? (
-                            <button
-                              onClick={() => handleConnectPlatform(meta)}
-                              disabled={bridgeBusy}
-                              className="px-4 py-1.5 rounded-full liquid-btn-primary text-xs font-semibold cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                            >
-                              {meta.id === 'youtube' &&
-                                channels?.oauth_configured?.google && (
-                                  <GoogleIcon className="w-3 h-3" />
-                                )}
-                              <span>Connect</span>
-                            </button>
-                          ) : (
-                            <span className="px-3 py-1 rounded-full bg-white/[0.04] border border-white/10 text-[10px] font-mono text-zinc-400 flex items-center gap-1">
-                              <Lock className="w-2.5 h-2.5" />
-                              <span>Unlock above</span>
+                return (
+                  <div
+                    key={meta.id}
+                    className="rounded-2xl bg-white/[0.04] border border-white/[0.11] px-4 py-3 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            info.connected
+                              ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)]'
+                              : directReady
+                              ? 'bg-purple-400/75'
+                              : 'bg-zinc-600'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <span className="text-xs font-semibold text-white block truncate">
+                            {meta.label}
+                          </span>
+                          {info.connected && (
+                            <span className="text-[11px] font-mono text-emerald-300/90 block truncate">
+                              {info.account_name}
                             </span>
                           )}
                         </div>
                       </div>
 
-                      {/* Inline Bluesky quick form (works immediately with 0 setup) */}
-                      {meta.id === 'bluesky' && showBlueskyForm && !info.connected && (
-                        <form
-                          onSubmit={handleConnectBluesky}
-                          className="pt-2 border-t border-white/10 space-y-2"
-                        >
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <input
-                              type="text"
-                              placeholder="you.bsky.social"
-                              value={bskyHandle}
-                              onChange={e => setBskyHandle(e.target.value)}
-                              className="bg-black/50 border border-purple-300/20 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 font-mono focus:outline-none focus:border-purple-400"
-                            />
-                            <input
-                              type="password"
-                              placeholder="App Password"
-                              value={bskyPassword}
-                              onChange={e => setBskyPassword(e.target.value)}
-                              className="bg-black/50 border border-purple-300/20 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 font-mono focus:outline-none focus:border-purple-400"
-                            />
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <a
-                              href="https://bsky.app/settings/app-passwords"
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-[11px] text-purple-300 hover:text-white flex items-center gap-1"
-                            >
-                              <span>Create App Password</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                            <button
-                              type="submit"
-                              disabled={bskyConnecting}
-                              className="px-4 py-1.5 rounded-full liquid-btn-purple text-xs font-semibold cursor-pointer"
-                            >
-                              {bskyConnecting ? 'Connecting...' : 'Sign in'}
-                            </button>
-                          </div>
-                        </form>
-                      )}
+                      <div className="flex items-center gap-2 shrink-0">
+                        {info.connected ? (
+                          <button
+                            onClick={() => handleDisconnect(meta.id)}
+                            className="px-3 py-1 rounded-full glass-pill text-[11px] font-mono text-zinc-300 hover:text-rose-300 cursor-pointer"
+                          >
+                            Disconnect
+                          </button>
+                        ) : directReady ? (
+                          <button
+                            onClick={() => handleConnectPlatform(meta)}
+                            className="px-4 py-1.5 rounded-full liquid-btn-primary text-xs font-semibold cursor-pointer flex items-center gap-1.5"
+                          >
+                            {meta.id === 'youtube' && <GoogleIcon className="w-3.5 h-3.5" />}
+                            <span>
+                              {meta.id === 'youtube' ? 'Sign in with Google' : 'Sign in'}
+                            </span>
+                          </button>
+                        ) : (
+                          <a
+                            href={meta.quickUploadUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-3 py-1 rounded-full glass-pill text-[11px] font-mono text-purple-200 hover:text-white flex items-center gap-1"
+                          >
+                            <span>Quick Share</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                      </div>
                     </div>
-                  );
-                })}
-              </div>
 
-              {/* Quiet collapsed option for self-hosted OAuth keys */}
-              <div className="pt-2 border-t border-white/[0.08]">
-                <button
-                  onClick={() => setShowAdvancedOAuth(!showAdvancedOAuth)}
-                  className="w-full flex items-center justify-between text-[11px] font-mono text-zinc-400 hover:text-zinc-200 cursor-pointer py-1"
-                >
-                  <span>Advanced: Owner Settings & Direct OAuth Keys</span>
-                  {showAdvancedOAuth ? (
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  )}
-                </button>
-
-                {showAdvancedOAuth && (
-                  <div className="mt-3 p-3.5 rounded-2xl bg-black/50 border border-white/10 space-y-2.5 text-[11px] text-zinc-300">
-                    <p className="leading-relaxed">
-                      To unlock 1-click connect permanently for all visitors, set{' '}
-                      <code className="text-purple-200">ZERNIO_API_KEY</code> in Netlify →
-                      Environment variables (Scope: Functions) and redeploy.
-                    </p>
-                    <p className="text-zinc-400 leading-relaxed">
-                      Direct OAuth callback base:{' '}
-                      <code className="text-purple-200">
-                        {window.location.origin}/api/auth/&lt;provider&gt;/callback
-                      </code>
-                    </p>
+                    {meta.id === 'bluesky' && showBlueskyForm && !info.connected && (
+                      <form
+                        onSubmit={handleConnectBluesky}
+                        className="pt-2 border-t border-white/10 space-y-2"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            placeholder="you.bsky.social"
+                            value={bskyHandle}
+                            onChange={e => setBskyHandle(e.target.value)}
+                            className="bg-black/50 border border-purple-300/20 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 font-mono focus:outline-none focus:border-purple-400"
+                          />
+                          <input
+                            type="password"
+                            placeholder="App Password"
+                            value={bskyPassword}
+                            onChange={e => setBskyPassword(e.target.value)}
+                            className="bg-black/50 border border-purple-300/20 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 font-mono focus:outline-none focus:border-purple-400"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <a
+                            href="https://bsky.app/settings/app-passwords"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[11px] text-purple-300 hover:text-white flex items-center gap-1"
+                          >
+                            <span>Get Bluesky App Password</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                          <button
+                            type="submit"
+                            disabled={bskyConnecting}
+                            className="px-4 py-1.5 rounded-full liquid-btn-purple text-xs font-semibold cursor-pointer"
+                          >
+                            {bskyConnecting ? 'Signing in...' : 'Sign in'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </div>
-                )}
-              </div>
+                );
+              })}
             </div>
           </div>
         </div>

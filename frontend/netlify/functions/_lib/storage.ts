@@ -46,22 +46,12 @@ export interface PlatformCredential {
   bskyAppPassword?: string; // Bluesky app password
   bskyDid?: string; // Bluesky DID
   bskyPdsUrl?: string; // Bluesky PDS URL
-  viaBridge?: boolean; // True if synced from Universal Bridge (Zernio/Late)
-  bridgeAccountId?: string;
-  connectedAt: string;
-}
-
-export interface BridgeConfig {
-  provider: 'late';
-  apiKey?: string;
-  profileId?: string;
   connectedAt: string;
 }
 
 export interface UserAccountState {
   profile?: UserProfile;
   platforms: Partial<Record<PlatformId, PlatformCredential>>;
-  bridge?: BridgeConfig;
 }
 
 export interface PlatformPublishResult {
@@ -168,10 +158,6 @@ export async function mergeAnonymousWorkspace(
       toAcc.platforms[pid] = cred;
       accountChanged = true;
     }
-  }
-  if (fromAcc.bridge && !toAcc.bridge) {
-    toAcc.bridge = fromAcc.bridge;
-    accountChanged = true;
   }
   if (accountChanged) {
     await saveUserAccountState(toUserId, toAcc);

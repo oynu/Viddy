@@ -1,4 +1,3 @@
-import { getEffectiveBridgeKey, publishViaLateBridge } from './bridge';
 import { refreshPlatformTokenIfNeeded } from './oauth';
 import {
   PlatformCredential,
@@ -741,7 +740,6 @@ export async function publishVideoToPlatforms(
   const needsBinary = targets.some(p => {
     const cred = accountState.platforms[p];
     if (!cred?.connected) return false;
-    if (cred.viaBridge) return false;
     return p !== 'instagram';
   });
 
@@ -760,26 +758,6 @@ export async function publishVideoToPlatforms(
       }
 
       try {
-        // Universal Bridge publishing path
-        if (cred.viaBridge) {
-          const bridgeKey = getEffectiveBridgeKey(accountState.bridge?.apiKey);
-          if (!bridgeKey) {
-            throw new Error('Universal Bridge API key missing. Reconnect in Social Accounts.');
-          }
-          const res = await publishViaLateBridge(
-            bridgeKey,
-            cred,
-            buildCaption(video, 2200),
-            signedVideoUrl
-          );
-          return {
-            platform,
-            success: true,
-            url: res.url,
-            message: res.message
-          };
-        }
-
         // Refresh OAuth token automatically if expiring
         const refreshed = await refreshPlatformTokenIfNeeded(cred);
         if (refreshed.accessToken !== cred.accessToken) {

@@ -14,7 +14,6 @@ export interface ProviderEnvStatus {
   meta: boolean;
   x: boolean;
   linkedin: boolean;
-  lateBridge: boolean;
 }
 
 export function getProviderEnvStatus(): ProviderEnvStatus {
@@ -33,9 +32,6 @@ export function getProviderEnvStatus(): ProviderEnvStatus {
     ),
     linkedin: Boolean(
       Netlify.env.get('LINKEDIN_CLIENT_ID') && Netlify.env.get('LINKEDIN_CLIENT_SECRET')
-    ),
-    lateBridge: Boolean(
-      Netlify.env.get('ZERNIO_API_KEY') || Netlify.env.get('LATE_API_KEY')
     )
   };
 }
