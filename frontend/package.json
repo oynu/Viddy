@@ -1,7 +1,7 @@
 {
   "name": "viddy-frontend",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,8 +9,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@netlify/blobs": "^11.1.2",
+    "@netlify/functions": "^6.1.1",
     "clsx": "^2.1.1",
     "lucide-react": "^0.395.0",
+    "openai": "^7.71.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tailwind-merge": "^2.3.0"

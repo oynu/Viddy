@@ -45,3 +45,6 @@ Thumbs.db
 .vscode/
 .idea/
 .superpowers/
+
+# Netlify local state & build artifacts
+.netlify/
