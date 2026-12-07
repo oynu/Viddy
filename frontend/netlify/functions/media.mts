@@ -117,6 +117,5 @@ export default async (req: Request, context: Context) => {
 };
 
 export const config: Config = {
-  path: '/api/media/:id',
-  method: ['GET', 'HEAD']
+  path: '/api/media/:id'
 };

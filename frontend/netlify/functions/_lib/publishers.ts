@@ -11,6 +11,13 @@ import {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+function toBody(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength
+  ) as ArrayBuffer;
+}
+
 export interface PublishOutcome {
   platform: PlatformId;
   success: boolean;
@@ -96,7 +103,7 @@ async function publishYouTube(
       'Content-Type': contentType,
       'Content-Length': String(bytes.byteLength)
     },
-    body: bytes
+    body: toBody(bytes)
   });
 
   const data = (await uploadRes.json()) as any;
@@ -200,7 +207,7 @@ async function publishTikTok(
         'Content-Length': String(slice.byteLength),
         'Content-Range': `bytes ${start}-${endExclusive - 1}/${totalSize}`
       },
-      body: slice
+      body: toBody(slice)
     });
     if (!putRes.ok && putRes.status !== 206) {
       throw new Error(`TikTok chunk ${i + 1}/${totalChunkCount} failed (${putRes.status})`);
@@ -340,7 +347,7 @@ async function publishFacebook(
       offset: '0',
       file_size: String(bytes.byteLength)
     },
-    body: bytes
+    body: toBody(bytes)
   });
   if (!uploadRes.ok) {
     const txt = await uploadRes.text();
@@ -406,7 +413,7 @@ async function publishX(
     const slice = bytes.subarray(offset, Math.min(bytes.byteLength, offset + chunkSize));
     const form = new FormData();
     form.append('segment_index', String(segmentIndex));
-    form.append('media', new Blob([slice], { type: video.content_type || 'video/mp4' }), 'chunk.mp4');
+    form.append('media', new Blob([toBody(slice)], { type: video.content_type || 'video/mp4' }), 'chunk.mp4');
 
     const appendRes = await fetch(
       `https://api.x.com/2/media/upload/${encodeURIComponent(mediaId)}/append`,
@@ -523,7 +530,7 @@ async function publishLinkedIn(
     const putRes = await fetch(inst.uploadUrl, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/octet-stream' },
-      body: slice
+      body: toBody(slice)
     });
     if (!putRes.ok) {
       throw new Error(`LinkedIn video part upload failed (${putRes.status})`);
@@ -650,7 +657,7 @@ async function publishBluesky(
         'Content-Type': video.content_type || 'video/mp4',
         'Content-Length': String(bytes.byteLength)
       },
-      body: bytes
+      body: toBody(bytes)
     }
   );
   const uploadData = (await uploadRes.json()) as any;

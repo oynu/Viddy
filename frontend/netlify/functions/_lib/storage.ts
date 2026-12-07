@@ -132,7 +132,7 @@ export function getMediaStore() {
 // ---------------------------------------------------------------------------
 export async function getUserAccountState(userId: string): Promise<UserAccountState> {
   const store = getAuthStore();
-  const raw = await store.get(`user/${userId}`);
+  const raw = await store.get(`user/${userId}`, { type: 'text' });
   if (!raw) {
     return { platforms: {} };
   }
@@ -222,7 +222,7 @@ export async function consumeOAuthState(
 ): Promise<OAuthStateRecord | null> {
   const store = getAuthStore();
   const key = `oauth-state/${stateToken}`;
-  const raw = await store.get(key);
+  const raw = await store.get(key, { type: 'text' });
   if (!raw) return null;
   await store.delete(key);
   const record = decryptJson<OAuthStateRecord>(raw);
