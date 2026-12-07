@@ -151,11 +151,17 @@ async function convertToVertical(
 
   const stream = canvas.captureStream(30);
   const AC = window.AudioContext || (window as any).webkitAudioContext;
-  const audioCtx = new AC();
-  const srcNode = audioCtx.createMediaElementSource(video);
-  const dest = audioCtx.createMediaStreamDestination();
-  srcNode.connect(dest); // not connected to speakers -> silent while converting
-  dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+  const audioCtx = AC ? new AC() : null;
+  try {
+    if (audioCtx) {
+      const srcNode = audioCtx.createMediaElementSource(video);
+      const dest = audioCtx.createMediaStreamDestination();
+      srcNode.connect(dest); // not connected to speakers -> silent while converting
+      dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+    }
+  } catch {
+    // Silent video or browser without audio capture still converts cleanly
+  }
 
   const candidates = [
     'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
@@ -165,7 +171,11 @@ async function convertToVertical(
     'video/webm'
   ];
   const mime = candidates.find(m => (window as any).MediaRecorder?.isTypeSupported?.(m));
-  if (!mime) throw new Error('Your browser cannot convert videos. Use Chrome, Edge or Brave.');
+  if (!mime) {
+    audioCtx?.close().catch(() => {});
+    URL.revokeObjectURL(url);
+    throw new Error('Your browser cannot convert videos. Use Chrome, Edge or Brave.');
+  }
 
   const recorder = new MediaRecorder(stream, {
     mimeType: mime,
@@ -179,8 +189,8 @@ async function convertToVertical(
     recorder.onstop = () => resolve();
   });
 
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
+  const vw = video.videoWidth || W;
+  const vh = video.videoHeight || H;
   const coverScale = Math.max(W / vw, H / vh);
   const containScale = Math.min(W / vw, H / vh);
   let raf = 0;
@@ -206,28 +216,38 @@ async function convertToVertical(
     raf = requestAnimationFrame(draw);
   };
 
-  await audioCtx.resume();
   try {
-    await video.play();
-  } catch {
-    URL.revokeObjectURL(url);
-    throw new Error('Your browser blocked playback. Click the button again to convert.');
-  }
-  recorder.start(500);
-  draw();
+    if (audioCtx) await audioCtx.resume().catch(() => {});
+    try {
+      await video.play();
+    } catch {
+      throw new Error('Your browser blocked playback. Click the button again to convert.');
+    }
+    recorder.start(500);
+    draw();
 
-  await new Promise<void>(resolve => {
-    video.onended = () => resolve();
-  });
-  cancelAnimationFrame(raf);
-  recorder.stop();
-  await stopped;
-  audioCtx.close();
-  URL.revokeObjectURL(url);
+    await new Promise<void>((resolve, reject) => {
+      video.onended = () => resolve();
+      video.onerror = () => reject(new Error('Video playback interrupted during conversion.'));
+    });
+    cancelAnimationFrame(raf);
+    if (recorder.state !== 'inactive') recorder.stop();
+    await stopped;
+  } finally {
+    cancelAnimationFrame(raf);
+    audioCtx?.close().catch(() => {});
+    URL.revokeObjectURL(url);
+  }
 
   const ext = mime.startsWith('video/mp4') ? 'mp4' : 'webm';
   const base = file.name.replace(/\.[^.]+$/, '');
-  return new File(parts, `${base}-9x16.${ext}`, { type: ext === 'mp4' ? 'video/mp4' : 'video/webm' });
+  const outFile = new File(parts, `${base}-9x16.${ext}`, {
+    type: ext === 'mp4' ? 'video/mp4' : 'video/webm'
+  });
+  if (outFile.size === 0) {
+    throw new Error('Converted video was empty. Keep this tab visible during conversion.');
+  }
+  return outFile;
 }
 
 async function downloadVideoBlob(video: any): Promise<Blob> {

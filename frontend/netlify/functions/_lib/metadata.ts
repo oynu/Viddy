@@ -44,6 +44,29 @@ function extractKeywords(text: string): string[] {
   return out;
 }
 
+/**
+ * Normalizes raw hashtag strings into clean, space-separated #tags with no
+ * commas, duplicates, or invalid symbols so every platform parses them as real
+ * clickable hashtags rather than dead plain text.
+ */
+export function sanitizeHashtags(raw: string, maxTags = 8): string {
+  const tokens = raw.split(/[\s,;|]+/).filter(Boolean);
+  const seen = new Set<string>();
+  const out: string[] = [];
+
+  for (const tok of tokens) {
+    const cleaned = tok.replace(/^#+/, '').replace(/[^\p{L}\p{N}_]/gu, '');
+    if (cleaned.length < 2 || /^\d+$/.test(cleaned)) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(`#${cleaned}`);
+    if (out.length >= maxTags) break;
+  }
+
+  return out.join(' ');
+}
+
 export function generateHeuristicMetadata(
   rawTitle: string,
   script?: string,
@@ -75,10 +98,10 @@ export function generateHeuristicMetadata(
 
   const coreTags = ['#fyp', '#foryou', '#viral', '#trending', '#shorts', '#reels'];
   const topicTags = keywords.slice(0, 6).map(k => `#${k}`);
-  const uniqueTags = Array.from(
-    new Set([...coreTags.slice(0, 3), ...topicTags, ...coreTags.slice(3)])
+  const allHashtags = sanitizeHashtags(
+    [...coreTags.slice(0, 3), ...topicTags, ...coreTags.slice(3)].join(' '),
+    8
   );
-  const allHashtags = uniqueTags.join(' ');
 
   const topKw = keywords[0]
     ? keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1)
@@ -102,7 +125,10 @@ export function generateHeuristicMetadata(
     ? `${hookTitle}\n\n${brief}\n\n${allHashtags}`
     : `${hookTitle}\n\n${allHashtags}`;
 
-  const youtubeDesc = `${hookTitle}\n\n${script || baseTitle}\n\n#Shorts ${allHashtags}`;
+  const ytDescTags = sanitizeHashtags(`#Shorts ${allHashtags}`, 5);
+  const youtubeDesc = `${ytDescTags}\n\n${hookTitle}${
+    script && script !== baseTitle ? `\n\n${script}` : ''
+  }`;
   const youtubeTags = Array.from(
     new Set(['shorts', 'viral', 'trending', ...keywords.slice(0, 8)])
   ).join(',');
@@ -170,9 +196,21 @@ export async function generateSmartMetadata(
     };
 
     const title = (parsed.title || fallback.title).trim().slice(0, 100);
-    const hashtags = (parsed.hashtags || fallback.tiktok_hashtags).trim();
+    const hashtags =
+      sanitizeHashtags(parsed.hashtags || '', 8) || fallback.tiktok_hashtags;
     const commentary = (parsed.comment || fallback.tiktok_commentary).trim();
-    const ytTags = (parsed.youtube_tags || fallback.youtube_tags).trim();
+    const ytTags = Array.from(
+      new Set(
+        (parsed.youtube_tags || fallback.youtube_tags)
+          .split(',')
+          .map(t => t.replace(/^#+/, '').trim())
+          .filter(Boolean)
+      )
+    )
+      .slice(0, 15)
+      .join(',');
+
+    const ytDescTags = sanitizeHashtags(`#Shorts ${hashtags}`, 5);
 
     return {
       title,
@@ -181,7 +219,9 @@ export async function generateSmartMetadata(
       tiktok_caption: `${title}\n\n${hashtags}`,
       tiktok_hashtags: hashtags,
       tiktok_commentary: commentary,
-      youtube_description: `${title}\n\n${script || fallback.clean_title}\n\n#Shorts ${hashtags}`,
+      youtube_description: `${ytDescTags}\n\n${title}${
+        script && script !== fallback.clean_title ? `\n\n${script}` : ''
+      }`,
       youtube_tags: ytTags
     };
   } catch {

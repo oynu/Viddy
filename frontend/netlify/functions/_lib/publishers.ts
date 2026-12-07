@@ -24,10 +24,70 @@ export interface PublishOutcome {
   message: string;
 }
 
+function sanitizeHashtagsList(raw: string, maxTags = 8): string[] {
+  const tokens = (raw || '').split(/[\s,;|]+/).filter(Boolean);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const tok of tokens) {
+    const cleaned = tok.replace(/^#+/, '').replace(/[^\p{L}\p{N}_]/gu, '');
+    if (cleaned.length < 2 || /^\d+$/.test(cleaned)) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(`#${cleaned}`);
+    if (out.length >= maxTags) break;
+  }
+  return out;
+}
+
 function buildCaption(video: VideoRecord, maxLen: number): string {
-  const full = [video.title, video.tiktok_hashtags].filter(Boolean).join('\n\n').trim();
+  const cleanTitle = (video.title || '').trim();
+  const tags = sanitizeHashtagsList(video.tiktok_hashtags || '', 10);
+  if (tags.length === 0) {
+    return cleanTitle.length <= maxLen ? cleanTitle : `${cleanTitle.slice(0, maxLen - 1)}…`;
+  }
+
+  // Never cut mid-hashtag when fitting character budgets (X/Bluesky/etc.)
+  const kept: string[] = [];
+  for (const tag of tags) {
+    const candidate = [cleanTitle, [...kept, tag].join(' ')].filter(Boolean).join('\n\n').trim();
+    if (candidate.length <= maxLen) {
+      kept.push(tag);
+    } else {
+      break;
+    }
+  }
+
+  const full = [cleanTitle, kept.join(' ')].filter(Boolean).join('\n\n').trim();
   if (full.length <= maxLen) return full;
-  return `${full.slice(0, maxLen - 1)}…`;
+  return `${cleanTitle.slice(0, maxLen - 1)}…`;
+}
+
+/**
+ * Bluesky AT Protocol requires explicit UTF-8 byte-offset facets for #hashtags
+ * to become real clickable tags instead of plain text.
+ */
+function extractBlueskyTagFacets(text: string) {
+  const encoder = new TextEncoder();
+  const facets: Array<{
+    index: { byteStart: number; byteEnd: number };
+    features: Array<{ $type: string; tag: string }>;
+  }> = [];
+
+  const regex = /(?:^|[\s\n])(#([\p{L}\p{N}_]{2,64}))/gu;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    const hashStr = match[1];
+    const tagVal = match[2];
+    const hashCharStart = match.index + match[0].indexOf('#');
+    const byteStart = encoder.encode(text.slice(0, hashCharStart)).byteLength;
+    const byteEnd = byteStart + encoder.encode(hashStr).byteLength;
+    facets.push({
+      index: { byteStart, byteEnd },
+      features: [{ $type: 'app.bsky.richtext.facet#tag', tag: tagVal }]
+    });
+  }
+  return facets;
 }
 
 // ---------------------------------------------------------------------------
@@ -56,21 +116,37 @@ async function publishYouTube(
     );
   }
 
-  // Keep #Shorts inside the 100-char title limit (never let it get cut off).
-  const cleanTitle = video.title.replace(/#shorts/gi, '').trim();
-  const title = `${cleanTitle.slice(0, 90).trim()} #Shorts`;
+  // Keep #Shorts + up to 2 clean hashtags inside YouTube's 100-char title limit
+  // so clickable #tags appear directly on the Shorts player, and keep description
+  // hashtags clean & capped (<= 6) so YouTube renders real clickable #tags.
+  const ytTagList = sanitizeHashtagsList(`#Shorts ${video.tiktok_hashtags || ''}`, 6);
+  const cleanTitle = video.title.replace(/#[\p{L}\p{N}_]+/gu, '').replace(/\s+/g, ' ').trim() || 'Short Video';
+  const titleTags: string[] = ['#Shorts'];
+  const titleBase = cleanTitle.slice(0, 78).trim();
+  for (const tag of ytTagList.slice(1, 3)) {
+    const candidate = `${titleBase} ${[...titleTags, tag].join(' ')}`;
+    if (candidate.length <= 100) {
+      titleTags.push(tag);
+    }
+  }
+  const title = `${titleBase} ${titleTags.join(' ')}`.slice(0, 100).trim();
   const tags = Array.from(
-    new Set(['shorts', ...(video.youtube_tags || 'viral,trending').split(',')])
+    new Set([
+      'Shorts',
+      'YouTubeShorts',
+      ...ytTagList.map(t => t.replace(/^#+/, '')),
+      ...(video.youtube_tags || 'viral,trending').split(',')
+    ])
   )
-    .map(t => t.trim())
+    .map(t => t.replace(/^#+/, '').trim())
     .filter(Boolean)
     .slice(0, 15);
-  // #Shorts goes FIRST in the description so it can never be truncated.
+
+  const ytHashtags = ytTagList.join(' ');
   const description = [
-    '#Shorts',
+    ytHashtags,
     cleanTitle,
-    video.script && video.script !== video.title ? video.script : '',
-    video.tiktok_hashtags || ''
+    video.script && video.script !== video.title ? video.script : ''
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -778,6 +854,21 @@ async function publishBluesky(
   }
 
   const postText = buildCaption(video, 295);
+  const facets = extractBlueskyTagFacets(postText);
+  const recordPayload: Record<string, any> = {
+    $type: 'app.bsky.feed.post',
+    text: postText,
+    createdAt: new Date().toISOString(),
+    embed: {
+      $type: 'app.bsky.embed.video',
+      video: blob,
+      alt: video.title.slice(0, 200)
+    }
+  };
+  if (facets.length > 0) {
+    recordPayload.facets = facets;
+  }
+
   const recRes = await fetch(`${actualPds}/xrpc/com.atproto.repo.createRecord`, {
     method: 'POST',
     headers: {
@@ -787,16 +878,7 @@ async function publishBluesky(
     body: JSON.stringify({
       repo: session.did,
       collection: 'app.bsky.feed.post',
-      record: {
-        $type: 'app.bsky.feed.post',
-        text: postText,
-        createdAt: new Date().toISOString(),
-        embed: {
-          $type: 'app.bsky.embed.video',
-          video: blob,
-          alt: video.title.slice(0, 200)
-        }
-      }
+      record: recordPayload
     })
   });
   const recData = (await recRes.json()) as any;

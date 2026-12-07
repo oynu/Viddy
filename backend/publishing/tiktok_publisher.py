@@ -376,7 +376,8 @@ class TikTokPublisher:
         return None
 
     async def _fill_caption(self, page, caption: str):
-        """Types the caption and hashtags into the editor."""
+        """Types the caption and converts every #hashtag into a real TikTok tag entity."""
+        import re
         caption_selectors = [
             'div[contenteditable="true"]',
             '.public-DraftEditor-content',
@@ -397,14 +398,54 @@ class TikTokPublisher:
             if caption_editor:
                 break
 
-        if caption_editor:
-            try:
-                await caption_editor.click(force=True)
-                await page.keyboard.press("Control+A")
-                await page.keyboard.press("Backspace")
-                await page.keyboard.type(caption[:2100], delay=10)
-            except Exception:
-                pass
+        if not caption_editor:
+            return
+
+        try:
+            await caption_editor.click(force=True)
+            await page.keyboard.press("Control+A")
+            await page.keyboard.press("Backspace")
+            await asyncio.sleep(0.2)
+
+            text = caption[:2100]
+            # Split into tokens preserving spaces/newlines so each #hashtag triggers
+            # TikTok's DraftJS hashtag autocomplete entity cleanly instead of plain text.
+            parts = re.split(r"(\s+)", text)
+            for part in parts:
+                if not part:
+                    continue
+                if part == "\n":
+                    await page.keyboard.press("Enter")
+                    continue
+                if part.isspace():
+                    await page.keyboard.type(part, delay=10)
+                    continue
+
+                if part.startswith("#") and len(part) > 1:
+                    await page.keyboard.type(part, delay=35)
+                    await asyncio.sleep(0.75)
+                    confirmed = False
+                    for sug_sel in [
+                        '[class*="hashtag-suggestion"] > div',
+                        '[class*="mention-list"] > div',
+                        'div[role="option"]',
+                        'ul[role="listbox"] li',
+                    ]:
+                        try:
+                            s_loc = page.locator(sug_sel)
+                            if await s_loc.count() > 0 and await s_loc.first.is_visible():
+                                await page.keyboard.press("Enter")
+                                confirmed = True
+                                await asyncio.sleep(0.2)
+                                break
+                        except Exception:
+                            pass
+                    if not confirmed:
+                        await page.keyboard.press("Space")
+                else:
+                    await page.keyboard.type(part, delay=10)
+        except Exception:
+            pass
 
     async def _wait_for_post_button(self, page, timeout: int = 120):
         """
