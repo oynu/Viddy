@@ -1,6 +1,6 @@
 import { PlatformCredential, PlatformId } from './storage';
 
-const LATE_BASE = 'https://getlate.dev/api/v1';
+const ZERNIO_BASE = 'https://zernio.com/api/v1';
 
 const VIDDY_TO_LATE: Record<PlatformId, string> = {
   youtube: 'youtube',
@@ -24,11 +24,16 @@ const LATE_TO_VIDDY: Record<string, PlatformId> = {
 };
 
 export function getEffectiveBridgeKey(userKey?: string): string | null {
-  return userKey?.trim() || Netlify.env.get('LATE_API_KEY')?.trim() || null;
+  return (
+    userKey?.trim() ||
+    Netlify.env.get('ZERNIO_API_KEY')?.trim() ||
+    Netlify.env.get('LATE_API_KEY')?.trim() ||
+    null
+  );
 }
 
 export async function ensureLateProfile(apiKey: string): Promise<string> {
-  const res = await fetch(`${LATE_BASE}/profiles`, {
+  const res = await fetch(`${ZERNIO_BASE}/profiles`, {
     headers: { Authorization: `Bearer ${apiKey}` }
   });
   const data = (await res.json()) as any;
@@ -41,7 +46,7 @@ export async function ensureLateProfile(apiKey: string): Promise<string> {
   }
 
   // Create default Viddy profile automatically
-  const createRes = await fetch(`${LATE_BASE}/profiles`, {
+  const createRes = await fetch(`${ZERNIO_BASE}/profiles`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -64,7 +69,7 @@ export async function getLateConnectUrl(
   redirectUrl: string
 ): Promise<string> {
   const latePlat = VIDDY_TO_LATE[platform];
-  const url = new URL(`${LATE_BASE}/connect/${latePlat}`);
+  const url = new URL(`${ZERNIO_BASE}/connect/${latePlat}`);
   url.searchParams.set('profileId', profileId);
   url.searchParams.set('redirect_url', redirectUrl);
 
@@ -82,7 +87,7 @@ export async function getLateConnectUrl(
 export async function syncLateAccounts(
   apiKey: string
 ): Promise<PlatformCredential[]> {
-  const res = await fetch(`${LATE_BASE}/accounts`, {
+  const res = await fetch(`${ZERNIO_BASE}/accounts`, {
     headers: { Authorization: `Bearer ${apiKey}` }
   });
   const data = (await res.json()) as any;
@@ -121,7 +126,7 @@ export async function publishViaLateBridge(
   signedVideoUrl: string
 ): Promise<{ url?: string; message: string }> {
   const latePlat = VIDDY_TO_LATE[cred.platform];
-  const res = await fetch(`${LATE_BASE}/posts`, {
+  const res = await fetch(`${ZERNIO_BASE}/posts`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
