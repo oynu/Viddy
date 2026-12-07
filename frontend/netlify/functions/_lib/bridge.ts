@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { PlatformCredential, PlatformId } from './storage';
 
 const ZERNIO_BASE = 'https://zernio.com/api/v1';
@@ -32,34 +33,39 @@ export function getEffectiveBridgeKey(userKey?: string): string | null {
   );
 }
 
-export async function ensureLateProfile(apiKey: string): Promise<string> {
-  const res = await fetch(`${ZERNIO_BASE}/profiles`, {
-    headers: { Authorization: `Bearer ${apiKey}` }
-  });
-  const data = (await res.json()) as any;
-  if (!res.ok) {
-    throw new Error(data?.error || data?.message || 'Invalid Universal Bridge API key');
-  }
-  const list = Array.isArray(data) ? data : data?.profiles || data?.data || [];
-  if (list.length > 0) {
-    return list[0]._id || list[0].id;
-  }
+/**
+ * Creates a brand-new, strictly isolated Zernio Profile for this specific
+ * Viddy user (never reuses another user's or the owner's dashboard profile!).
+ */
+export async function createIsolatedZernioProfile(
+  apiKey: string,
+  userId: string
+): Promise<string> {
+  const shortHash = crypto
+    .createHash('sha256')
+    .update(userId)
+    .digest('hex')
+    .slice(0, 10);
 
-  // Create default Viddy profile automatically
   const createRes = await fetch(`${ZERNIO_BASE}/profiles`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json'
     },
-    body: JSON.stringify({ name: 'Viddy Studio' })
+    body: JSON.stringify({
+      name: `viddy-user-${shortHash}`,
+      description: 'Isolated Viddy user session profile'
+    })
   });
   const created = (await createRes.json()) as any;
   const id = created?.profile?._id || created?._id || created?.id;
   if (!createRes.ok || !id) {
-    throw new Error(created?.error || 'Could not initialize bridge profile');
+    throw new Error(
+      created?.error || created?.message || 'Invalid Zernio API key or could not create user profile'
+    );
   }
-  return id;
+  return String(id);
 }
 
 export async function getLateConnectUrl(
@@ -79,26 +85,47 @@ export async function getLateConnectUrl(
   const data = (await res.json()) as any;
   const authUrl = data?.authUrl || data?.url || data?.connectUrl;
   if (!res.ok || !authUrl) {
-    throw new Error(data?.error || data?.message || `Failed to start ${platform} connect flow`);
+    throw new Error(
+      data?.error || data?.message || `Failed to start ${platform} connect flow`
+    );
   }
   return authUrl;
 }
 
+/**
+ * Fetches ONLY social accounts belonging to THIS user's isolated profileId.
+ * Never returns accounts from the owner's Zernio dashboard or any other user.
+ */
 export async function syncLateAccounts(
-  apiKey: string
+  apiKey: string,
+  profileId: string
 ): Promise<PlatformCredential[]> {
-  const res = await fetch(`${ZERNIO_BASE}/accounts`, {
+  if (!profileId) return [];
+
+  const url = new URL(`${ZERNIO_BASE}/accounts`);
+  url.searchParams.set('profileId', profileId);
+
+  const res = await fetch(url.toString(), {
     headers: { Authorization: `Bearer ${apiKey}` }
   });
   const data = (await res.json()) as any;
   if (!res.ok) {
-    throw new Error(data?.error || data?.message || 'Failed to list bridge accounts');
+    throw new Error(data?.error || data?.message || 'Failed to list connected accounts');
   }
   const accounts = Array.isArray(data) ? data : data?.accounts || data?.data || [];
   const out: PlatformCredential[] = [];
   const nowIso = new Date().toISOString();
 
   for (const acc of accounts) {
+    // Strict client-side profileId guard so cross-user accounts can NEVER leak
+    const accProfileId =
+      typeof acc.profileId === 'string'
+        ? acc.profileId
+        : acc.profileId?._id || acc.profile?._id || acc.profile;
+    if (accProfileId && String(accProfileId) !== String(profileId)) {
+      continue;
+    }
+
     const platKey = String(acc.platform || '').toLowerCase();
     const mapped = LATE_TO_VIDDY[platKey];
     if (!mapped) continue;
@@ -146,7 +173,7 @@ export async function publishViaLateBridge(
   });
   const data = (await res.json()) as any;
   if (!res.ok) {
-    throw new Error(data?.error || data?.message || `Bridge publish to ${cred.platform} failed`);
+    throw new Error(data?.error || data?.message || `Publish to ${cred.platform} failed`);
   }
   const postUrl =
     data?.post?.platforms?.[0]?.platformPostUrl ||
@@ -154,6 +181,6 @@ export async function publishViaLateBridge(
     data?.url;
   return {
     url: postUrl,
-    message: `Published to ${cred.platform} via Universal Bridge`
+    message: `Published to ${cred.platform}`
   };
 }

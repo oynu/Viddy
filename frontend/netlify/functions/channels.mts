@@ -1,6 +1,6 @@
 import type { Config, Context } from '@netlify/functions';
 import {
-  ensureLateProfile,
+  createIsolatedZernioProfile,
   getEffectiveBridgeKey,
   getLateConnectUrl,
   syncLateAccounts
@@ -38,12 +38,11 @@ export default async (req: Request, context: Context) => {
   // GET /api/channels
   // -------------------------------------------------------------------------
   if (path === '/api/channels' && req.method === 'GET') {
-    // Auto-sync bridge accounts when requested via ?sync=1 (e.g. returning from connect link)
-    if (url.searchParams.get('sync') === '1' && effectiveBridgeKey) {
+    // Auto-sync ONLY this user's isolated profile accounts when ?sync=1
+    if (url.searchParams.get('sync') === '1' && effectiveBridgeKey && state.bridge?.profileId) {
       try {
-        const synced = await syncLateAccounts(effectiveBridgeKey);
+        const synced = await syncLateAccounts(effectiveBridgeKey, state.bridge.profileId);
         for (const cred of synced) {
-          // Don't overwrite direct native OAuth connections with bridge ones
           if (!state.platforms[cred.platform]?.connected || state.platforms[cred.platform]?.viaBridge) {
             state.platforms[cred.platform] = cred;
           }
@@ -184,8 +183,9 @@ export default async (req: Request, context: Context) => {
     }
 
     try {
-      const profileId = await ensureLateProfile(apiKey);
-      const synced = await syncLateAccounts(apiKey);
+      const profileId =
+        state.bridge?.profileId || (await createIsolatedZernioProfile(apiKey, userId));
+      const synced = await syncLateAccounts(apiKey, profileId);
 
       state.bridge = {
         provider: 'late',
@@ -234,7 +234,7 @@ export default async (req: Request, context: Context) => {
     try {
       let profileId = state.bridge?.profileId;
       if (!profileId) {
-        profileId = await ensureLateProfile(effectiveBridgeKey);
+        profileId = await createIsolatedZernioProfile(effectiveBridgeKey, userId);
         state.bridge = {
           provider: 'late',
           apiKey: state.bridge?.apiKey,
@@ -264,14 +264,15 @@ export default async (req: Request, context: Context) => {
   // POST /api/channels/bridge/sync — Refresh Accounts From Universal Bridge
   // -------------------------------------------------------------------------
   if (path === '/api/channels/bridge/sync' && req.method === 'POST') {
-    if (!effectiveBridgeKey) {
-      return Response.json(
-        { success: false, error: 'Universal Bridge is not configured.' },
-        { status: 400 }
-      );
+    if (!effectiveBridgeKey || !state.bridge?.profileId) {
+      return Response.json({
+        success: true,
+        synced_count: 0,
+        synced_platforms: []
+      });
     }
     try {
-      const synced = await syncLateAccounts(effectiveBridgeKey);
+      const synced = await syncLateAccounts(effectiveBridgeKey, state.bridge.profileId);
       for (const cred of synced) {
         if (!state.platforms[cred.platform]?.connected || state.platforms[cred.platform]?.viaBridge) {
           state.platforms[cred.platform] = cred;
