@@ -263,13 +263,13 @@ async function publishTikTok(
     if (String(e?.message || '').startsWith('This video is')) throw e;
   }
 
-  // 2) Direct Post: try PUBLIC first, then fall back to the most open allowed level.
+  // 2) Direct Post: try PUBLIC first, then fall back to SELF_ONLY.
   //    Unaudited / Sandbox apps can only Direct Post when BOTH privacy_level=SELF_ONLY
   //    AND the TikTok account itself is set to Private.
-  const wanted = ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY'];
+  const wanted = ['PUBLIC_TO_EVERYONE', 'SELF_ONLY'];
   const tryLevels = (
     privacyOptions.length ? wanted.filter(l => privacyOptions.includes(l)) : wanted
-  ).slice(0, 4);
+  );
   if (!tryLevels.includes('SELF_ONLY')) tryLevels.push('SELF_ONLY');
 
   let mode: 'direct' | 'inbox' = 'direct';
@@ -364,18 +364,24 @@ async function publishTikTok(
       },
       body: toBody(slice)
     });
+    console.log(
+      `[tiktok] chunk ${i + 1}/${totalChunkCount} http=${putRes.status} range=${start}-${endExclusive - 1}/${totalSize}`
+    );
     if (!putRes.ok && putRes.status !== 206) {
       const errBody = await putRes.text().catch(() => '');
       console.error(`[tiktok] chunk ${i + 1}/${totalChunkCount} http=${putRes.status} body=${errBody.slice(0, 200)}`);
       throw new Error(`TikTok chunk ${i + 1}/${totalChunkCount} failed (${putRes.status})`);
     }
+    if (i === totalChunkCount - 1 && putRes.status !== 201 && putRes.status !== 200) {
+      throw new Error(`TikTok final chunk returned HTTP ${putRes.status} instead of 201 Created.`);
+    }
   }
 
-  // 5) Poll TikTok processing status (faster initial checks, up to ~60s total)
+  // 5) Poll TikTok processing status (faster initial checks, up to ~75s total)
   let finalStatus = '';
   let statusError = '';
   if (publishId) {
-    const delays = [2000, 3000, 3000, 4000, 4000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000];
+    const delays = [2000, 3000, 3000, 4000, 4000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000, 5000];
     for (let attempt = 0; attempt < delays.length; attempt++) {
       await sleep(delays[attempt]);
       const stRes = await fetch(
@@ -390,15 +396,22 @@ async function publishTikTok(
       if (!stRes.ok || (st?.error?.code && st.error.code !== 'ok')) {
         statusError = `${st?.error?.code || stRes.status}: ${st?.error?.message || 'status fetch failed'}`;
         console.warn(`[tiktok] status/fetch attempt=${attempt + 1} err=${statusError}`);
-        // Don't loop 60s on a permanent auth/param error
         if (stRes.status === 401 || stRes.status === 403 || st?.error?.code === 'scope_not_authorized') {
           break;
         }
         continue;
       }
       finalStatus = st?.data?.status || '';
-      if (attempt === 0 || finalStatus === 'FAILED' || finalStatus === 'PUBLISH_COMPLETE' || finalStatus === 'SEND_TO_USER_INBOX') {
-        console.log(`[tiktok] status/fetch attempt=${attempt + 1} mode=${mode} status=${finalStatus} fail=${st?.data?.fail_reason || 'none'}`);
+      if (
+        attempt === 0 ||
+        attempt === delays.length - 1 ||
+        finalStatus === 'FAILED' ||
+        finalStatus === 'PUBLISH_COMPLETE' ||
+        finalStatus === 'SEND_TO_USER_INBOX'
+      ) {
+        console.log(
+          `[tiktok] status/fetch attempt=${attempt + 1} mode=${mode} status=${finalStatus} uploaded=${st?.data?.uploaded_bytes ?? 'na'} fail=${st?.data?.fail_reason || 'none'}`
+        );
       }
       if (finalStatus === 'FAILED') {
         const reason = st?.data?.fail_reason || 'unknown reason';
@@ -413,27 +426,30 @@ async function publishTikTok(
   }
 
   if (mode === 'inbox') {
-    const sandboxTip =
-      directRejectCode === 'unaudited_client_can_only_post_to_private_accounts'
-        ? ' (TikTok Sandbox requires your TikTok account to be set to Private for instant Direct Post.)'
-        : '';
     if (finalStatus !== 'SEND_TO_USER_INBOX') {
-      return {
-        url: 'https://www.tiktok.com/messages',
-        message: `Uploaded to TikTok Inbox (${finalStatus || statusError || 'processing'}). Open the TikTok mobile app → Inbox → System Notifications in 1–2 min to post it.${sandboxTip}`
-      };
+      if (directRejectCode === 'unaudited_client_can_only_post_to_private_accounts') {
+        throw new Error(
+          `TikTok Sandbox blocked Direct Post because your TikTok account is Public (unaudited_client_can_only_post_to_private_accounts), and the Inbox draft stayed stuck in ${finalStatus || statusError || 'PROCESSING_UPLOAD'}. Switch your TikTok account to Private in TikTok Settings → Privacy for instant Sandbox posting (or submit Viddy Publisher for TikTok Production review).`
+        );
+      }
+      throw new Error(
+        `TikTok Inbox upload did not finish processing (status: ${finalStatus || statusError || 'PROCESSING_UPLOAD'}). Try a standard H.264 MP4 or check your TikTok mobile app Inbox.`
+      );
     }
     return {
       url: 'https://www.tiktok.com/messages',
-      message: `Sent to your TikTok mobile app Inbox! Open TikTok on your phone → Inbox → System Notifications to tap Post.${sandboxTip}`
+      message: `Sent to your TikTok mobile app Inbox! Open TikTok on your phone → Inbox → System Notifications to tap Post.${
+        directRejectCode === 'unaudited_client_can_only_post_to_private_accounts'
+          ? ' (Switch your TikTok account to Private for instant Direct Post while in Sandbox.)'
+          : ''
+      }`
     };
   }
 
   if (finalStatus !== 'PUBLISH_COMPLETE') {
-    return {
-      url: 'https://www.tiktok.com/tiktokstudio/content',
-      message: `Uploaded to TikTok (${usedPrivacy}, status: ${finalStatus || statusError || 'processing'}). Check TikTok Studio in 1–2 min.`
-    };
+    throw new Error(
+      `TikTok Direct Post did not finish processing (status: ${finalStatus || statusError || 'PROCESSING_UPLOAD'}).`
+    );
   }
 
   return {
