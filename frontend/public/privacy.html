@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy — Viddy Publisher</title>
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+        background: radial-gradient(circle at 20% 0%, #24113d 0%, #09090d 55%, #050507 100%);
+        color: #e4e4e7;
+        line-height: 1.65;
+      }
+      main {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 48px 24px 80px;
+      }
+      .card {
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(192, 132, 252, 0.22);
+        border-radius: 24px;
+        padding: 36px 32px;
+        backdrop-filter: blur(18px);
+      }
+      h1 { margin-top: 0; font-size: 1.85rem; color: #ffffff; letter-spacing: -0.02em; }
+      h2 { margin-top: 28px; font-size: 1.1rem; color: #e9d5ff; }
+      p, li { color: #d4d4d8; font-size: 0.95rem; }
+      a { color: #c084fc; text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .meta { font-size: 0.85rem; color: #a1a1aa; margin-bottom: 24px; }
+      nav { display: flex; gap: 16px; margin-bottom: 24px; font-size: 0.9rem; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <nav>
+        <a href="/">&larr; Back to Viddy</a>
+        <a href="/terms.html">Terms of Service</a>
+      </nav>
+      <div class="card">
+        <h1>Privacy Policy</h1>
+        <p class="meta">Effective Date: December 2026 &middot; Service: Viddy Publisher (https://viddy-twp9.netlify.app)</p>
+
+        <h2>1. Overview</h2>
+        <p>
+          Viddy Publisher ("Viddy") is designed around strict per-user isolation. Each user's connected social
+          accounts, OAuth tokens, and uploaded video files are isolated to their own authenticated browser
+          session and are never visible to or shared with other users.
+        </p>
+
+        <h2>2. Data We Collect</h2>
+        <ul>
+          <li>
+            <strong>Connected Platform Profile &amp; Tokens:</strong> When you sign in via OAuth (for example,
+            TikTok Login Kit or Google/YouTube OAuth), Viddy receives your basic profile display name, avatar,
+            account identifier, and OAuth access/refresh tokens strictly for the scopes you approve
+            (such as TikTok <code>user.info.basic</code>, <code>video.publish</code>, and <code>video.upload</code>).
+          </li>
+          <li>
+            <strong>Uploaded Videos &amp; Captions:</strong> Videos, titles, hashtags, and captions you import
+            into your workspace so Viddy can publish them to the platforms you select.
+          </li>
+          <li>
+            <strong>Session Cookie:</strong> A single signed, <code>HttpOnly</code>, <code>Secure</code>,
+            <code>SameSite=Lax</code> session cookie (<code>viddy_sid</code>) used exclusively to isolate your
+            private workspace.
+          </li>
+        </ul>
+
+        <h2>3. How We Use Your Data</h2>
+        <ul>
+          <li>Display your connected channel name and avatar inside your private Viddy dashboard.</li>
+          <li>Generate editable captions and hashtags for videos you import.</li>
+          <li>Upload and publish your videos to your connected social platforms only when you initiate publishing.</li>
+        </ul>
+        <p>
+          We <strong>never</strong> sell, rent, or trade your personal data or OAuth tokens to third parties, and
+          we do not use your data for advertising or cross-site tracking.
+        </p>
+
+        <h2>4. Security &amp; Isolation</h2>
+        <p>
+          All OAuth access and refresh tokens are encrypted at rest using authenticated AES-256-GCM encryption
+          and stored under your isolated session namespace. All network requests occur exclusively over HTTPS.
+        </p>
+
+        <h2>5. Data Retention &amp; Deletion</h2>
+        <p>
+          You can delete any uploaded video, clear your entire video queue, or disconnect any social platform at
+          any time directly from the Viddy interface. Disconnecting a platform immediately removes its stored
+          tokens from your session. You may also revoke access directly inside your TikTok or Google account
+          security settings at any time.
+        </p>
+
+        <h2>6. Third-Party Services</h2>
+        <p>
+          When you connect and publish to third-party platforms (such as TikTok or YouTube), your use of those
+          platforms is governed by their respective privacy policies, including the TikTok Privacy Policy and
+          the Google Privacy Policy.
+        </p>
+      </div>
+    </main>
+  </body>
+</html>

@@ -1406,6 +1406,16 @@ export const App: React.FC = () => {
         )}
       </main>
 
+      <footer className="relative z-10 max-w-4xl mx-auto px-6 pb-8 pt-2 flex items-center justify-center gap-5 text-[11px] font-mono text-zinc-500">
+        <a href="/terms.html" className="hover:text-purple-200 transition-colors">
+          Terms of Service
+        </a>
+        <span aria-hidden="true">·</span>
+        <a href="/privacy.html" className="hover:text-purple-200 transition-colors">
+          Privacy Policy
+        </a>
+      </footer>
+
       {/* Clean, Private, Per-User Accounts Modal */}
       {showChannelsModal && (
         <div
